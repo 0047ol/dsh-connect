@@ -15,6 +15,8 @@ const (
 	FieldID = "id"
 	// FieldRequestID holds the string denoting the request_id field in the database.
 	FieldRequestID = "request_id"
+	// FieldActorUserID holds the string denoting the actor_user_id field in the database.
+	FieldActorUserID = "actor_user_id"
 	// FieldMethod holds the string denoting the method field in the database.
 	FieldMethod = "method"
 	// FieldDeviceID holds the string denoting the device_id field in the database.
@@ -43,6 +45,7 @@ const (
 var Columns = []string{
 	FieldID,
 	FieldRequestID,
+	FieldActorUserID,
 	FieldMethod,
 	FieldDeviceID,
 	FieldRequestHash,
@@ -68,6 +71,8 @@ func ValidColumn(column string) bool {
 var (
 	// RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
 	RequestIDValidator func(string) error
+	// DefaultActorUserID holds the default value on creation for the "actor_user_id" field.
+	DefaultActorUserID string
 	// DefaultErrorRetryable holds the default value on creation for the "error_retryable" field.
 	DefaultErrorRetryable bool
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
@@ -85,6 +90,11 @@ func ByID(opts ...sql.OrderTermOption) OrderOption {
 // ByRequestID orders the results by the request_id field.
 func ByRequestID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRequestID, opts...).ToFunc()
+}
+
+// ByActorUserID orders the results by the actor_user_id field.
+func ByActorUserID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldActorUserID, opts...).ToFunc()
 }
 
 // ByMethod orders the results by the method field.

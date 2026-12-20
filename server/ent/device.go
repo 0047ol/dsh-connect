@@ -26,6 +26,8 @@ type Device struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// ConnectorVersion holds the value of the "connector_version" field.
 	ConnectorVersion string `json:"connector_version,omitempty"`
+	// User that owns this desktop; empty for legacy unowned devices
+	OwnerUserID string `json:"owner_user_id,omitempty"`
 	// waiting_desktop_authorization | online | offline | revoked
 	Status string `json:"status,omitempty"`
 	// Authorized workspaces as an ordered JSON array
@@ -54,7 +56,7 @@ func (*Device) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case device.FieldWorkspaces, device.FieldScopes:
 			values[i] = new([]byte)
-		case device.FieldID, device.FieldDeviceName, device.FieldFingerprint, device.FieldConnectorVersion, device.FieldStatus, device.FieldDeviceTokenHash, device.FieldPairingTokenHash:
+		case device.FieldID, device.FieldDeviceName, device.FieldFingerprint, device.FieldConnectorVersion, device.FieldOwnerUserID, device.FieldStatus, device.FieldDeviceTokenHash, device.FieldPairingTokenHash:
 			values[i] = new(sql.NullString)
 		case device.FieldPairingExpiresAt, device.FieldCreatedAt, device.FieldUpdatedAt, device.FieldLastSeenAt:
 			values[i] = new(sql.NullTime)
@@ -96,6 +98,12 @@ func (_m *Device) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field connector_version", values[i])
 			} else if value.Valid {
 				_m.ConnectorVersion = value.String
+			}
+		case device.FieldOwnerUserID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field owner_user_id", values[i])
+			} else if value.Valid {
+				_m.OwnerUserID = value.String
 			}
 		case device.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -201,6 +209,9 @@ func (_m *Device) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("connector_version=")
 	builder.WriteString(_m.ConnectorVersion)
+	builder.WriteString(", ")
+	builder.WriteString("owner_user_id=")
+	builder.WriteString(_m.OwnerUserID)
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)

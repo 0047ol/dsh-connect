@@ -38,6 +38,8 @@ type Tx struct {
 	MobileDevice *MobileDeviceClient
 	// MobilePairingCode is the client for interacting with the MobilePairingCode builders.
 	MobilePairingCode *MobilePairingCodeClient
+	// MobileWorkspacePreference is the client for interacting with the MobileWorkspacePreference builders.
+	MobileWorkspacePreference *MobileWorkspacePreferenceClient
 	// PairingCode is the client for interacting with the PairingCode builders.
 	PairingCode *PairingCodeClient
 	// SessionAttachment is the client for interacting with the SessionAttachment builders.
@@ -187,6 +189,7 @@ func (tx *Tx) init() {
 	tx.MobileAccessGrant = NewMobileAccessGrantClient(tx.config)
 	tx.MobileDevice = NewMobileDeviceClient(tx.config)
 	tx.MobilePairingCode = NewMobilePairingCodeClient(tx.config)
+	tx.MobileWorkspacePreference = NewMobileWorkspacePreferenceClient(tx.config)
 	tx.PairingCode = NewPairingCodeClient(tx.config)
 	tx.SessionAttachment = NewSessionAttachmentClient(tx.config)
 	tx.User = NewUserClient(tx.config)

@@ -130,6 +130,10 @@ func (s *Server) handleMobileLogin(w http.ResponseWriter, r *http.Request) {
 		},
 	}, credential, now)
 	if err != nil {
+		if errors.Is(err, store.ErrUserDisabled) {
+			writeAPIError(w, protocol.NewError(protocol.CodeForbidden, "account is disabled", false))
+			return
+		}
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not register mobile login device", true))
 		return
 	}

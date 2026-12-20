@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -73,6 +74,10 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.store.CreateAdminSession(
 		r.Context(), token, sessionID, user.ID, s.sessionTTL(), sourceIP(r), r.UserAgent(),
 	); err != nil {
+		if errors.Is(err, store.ErrUserDisabled) {
+			writeAPIError(w, protocol.NewError(protocol.CodeForbidden, "account is disabled", false))
+			return
+		}
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not persist session", true))
 		return
 	}
@@ -382,8 +387,14 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Status != nil && *request.Status == store.UserStatusDisabled {
+		ownedDeviceIDs, loadErr := s.store.OwnedDeviceIDs(r.Context(), userID)
+		if loadErr != nil {
+			writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not load owned desktop devices", true))
+			return
+		}
 		s.cancelSpeechOperations(func(op speechOperation) bool { return op.UserID == userID })
 		s.events.CloseUser(userID)
+		s.disconnectDesktops(ownedDeviceIDs, "device owner account disabled")
 	}
 	s.recordAdminAudit(r, "admin.user.update", "success", "")
 	writeJSON(w, http.StatusOK, updated)
@@ -407,8 +418,14 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not delete user", true))
 		return
 	}
+	ownedDeviceIDs, err := s.store.OwnedDeviceIDs(r.Context(), userID)
+	if err != nil {
+		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not load owned desktop devices", true))
+		return
+	}
 	s.cancelSpeechOperations(func(op speechOperation) bool { return op.UserID == userID })
 	s.events.CloseUser(userID)
+	s.disconnectDesktops(ownedDeviceIDs, "device owner account deleted")
 	s.recordAdminAudit(r, "admin.user.delete", "success", "")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -614,6 +631,10 @@ func (s *Server) handleAdminCreatePairingCode(w http.ResponseWriter, r *http.Req
 // issuePairingCode generates and persists a one-time code. Shared by the
 // bootstrap-token endpoint and the Web Admin endpoint so both behave identically.
 func (s *Server) issuePairingCode(r *http.Request) (string, createPairingCodeResponse, *protocol.Error) {
+	return s.issuePairingCodeForUser(r, "", "")
+}
+
+func (s *Server) issuePairingCodeForUser(r *http.Request, createdByUserID, ownerUserID string) (string, createPairingCodeResponse, *protocol.Error) {
 	code, err := randomPairingCode()
 	if err != nil {
 		return "", createPairingCodeResponse{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not generate pairing code", true))
@@ -621,11 +642,16 @@ func (s *Server) issuePairingCode(r *http.Request) (string, createPairingCodeRes
 	now := nowUTC()
 	expiresAt := now.Add(s.config.PairingCodeTTL)
 	pairingID, err := s.store.CreatePairingCode(r.Context(), store.PairingCode{
-		CodeHash:  store.HashToken(code),
-		CreatedAt: now,
-		ExpiresAt: expiresAt,
+		CodeHash:        store.HashToken(code),
+		CreatedByUserID: createdByUserID,
+		OwnerUserID:     ownerUserID,
+		CreatedAt:       now,
+		ExpiresAt:       expiresAt,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrUserDisabled) {
+			return "", createPairingCodeResponse{}, errorPtr(protocol.NewError(protocol.CodeForbidden, "account is disabled", false))
+		}
 		return "", createPairingCodeResponse{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not persist pairing code", true))
 	}
 	return code, createPairingCodeResponse{
@@ -657,6 +683,15 @@ func (s *Server) handleAdminListPairingCodes(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not load pairing codes", true))
 		return
 	}
+	codes, commandError := s.pairingCodeViews(r.Context(), records)
+	if commandError != nil {
+		writeAPIError(w, *commandError)
+		return
+	}
+	writeJSON(w, http.StatusOK, pairingCodeListResponse{Codes: codes})
+}
+
+func (s *Server) pairingCodeViews(ctx context.Context, records []store.PairingCodeRecord) ([]pairingCodeView, *protocol.Error) {
 	now := nowUTC()
 	codes := make([]pairingCodeView, 0, len(records))
 	for _, record := range records {
@@ -665,10 +700,9 @@ func (s *Server) handleAdminListPairingCodes(w http.ResponseWriter, r *http.Requ
 		case record.UsedAt != nil:
 			state = "used"
 			if record.DeviceID != "" {
-				deviceRecord, err := s.store.Device(r.Context(), record.DeviceID)
+				deviceRecord, err := s.store.Device(ctx, record.DeviceID)
 				if err != nil && !errors.Is(err, store.ErrDeviceNotFound) {
-					writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not load pairing device state", true))
-					return
+					return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not load pairing device state", true))
 				}
 				if err == nil && deviceRecord.Device.Status == "waiting_desktop_authorization" {
 					state = "waiting_desktop_authorization"
@@ -686,7 +720,7 @@ func (s *Server) handleAdminListPairingCodes(w http.ResponseWriter, r *http.Requ
 			DeviceID:  record.DeviceID,
 		})
 	}
-	writeJSON(w, http.StatusOK, pairingCodeListResponse{Codes: codes})
+	return codes, nil
 }
 
 // ---------- helpers ----------

@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-connect.local/schemas/v1/personal.schema.json",
+  "title": "DSH Connect self-service Web DTOs v1",
+  "$defs": {
+    "PersonalDesktopPairingCodeResponse": {
+      "$ref": "admin.schema.json#/$defs/AdminDesktopPairingCodeResponse"
+    },
+    "PersonalDesktopPairingCodeListResponse": {
+      "$ref": "admin.schema.json#/$defs/AdminDesktopPairingCodeListResponse"
+    },
+    "PersonalDesktopDeviceListResponse": {
+      "type": "object",
+      "required": ["devices"],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/PersonalDesktopDevice"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "PersonalWorkspace": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "description": "Present only for a desktop owned by the current account; never exposed for shared devices."},
+        "mobileVisible": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "PersonalDesktopDevice": {
+      "type": "object",
+      "description": "Display-safe owned/shared projection. Shared devices omit fingerprint, hasToken and workspace paths.",
+      "required": ["deviceId", "deviceName", "connectorVersion", "status", "workspaces", "scopes", "createdAt", "updatedAt", "ownership"],
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "deviceName": {"type": "string", "minLength": 1},
+        "fingerprint": {"type": "string", "description": "Owned devices only."},
+        "connectorVersion": {"type": "string"},
+        "ownerUserId": {"type": "string"},
+        "status": {"type": "string"},
+        "workspaces": {"type": "array", "items": {"$ref": "#/$defs/PersonalWorkspace"}},
+        "scopes": {"type": "array", "items": {"type": "string"}},
+        "createdAt": {"type": "string", "format": "date-time"},
+        "updatedAt": {"type": "string", "format": "date-time"},
+        "lastSeenAt": {"type": "string", "format": "date-time"},
+        "hasToken": {"type": "boolean", "description": "Owned devices only; omitted for shared devices."},
+        "ownership": {"type": "string", "enum": ["owned", "shared"]}
+      },
+      "additionalProperties": false
+    },
+    "PersonalDesktopDeviceUpdateRequest": {
+      "type": "object",
+      "description": "Strictly decoded owner-only rename; unknown fields are rejected.",
+      "required": ["deviceName"],
+      "properties": {
+        "deviceName": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "additionalProperties": false
+    },
+    "PersonalRevokeResponse": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"const": "revoked"}
+      },
+      "additionalProperties": false
+    },
+    "MobileVisibilityRequest": {
+      "type": "object",
+      "description": "Strictly decoded per-account preference. Visibility never grants access and never changes another user's preference.",
+      "required": ["visible"],
+      "properties": {
+        "visible": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "MobileVisibilityResponse": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "visible", "updatedAt"],
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "workspaceId": {"type": "string", "minLength": 1},
+        "visible": {"type": "boolean"},
+        "updatedAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

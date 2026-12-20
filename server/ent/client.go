@@ -26,6 +26,7 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
+	"github.com/deepseek/dsh-connect/server/ent/mobileworkspacepreference"
 	"github.com/deepseek/dsh-connect/server/ent/pairingcode"
 	"github.com/deepseek/dsh-connect/server/ent/sessionattachment"
 	"github.com/deepseek/dsh-connect/server/ent/user"
@@ -62,6 +63,8 @@ type Client struct {
 	MobileDevice *MobileDeviceClient
 	// MobilePairingCode is the client for interacting with the MobilePairingCode builders.
 	MobilePairingCode *MobilePairingCodeClient
+	// MobileWorkspacePreference is the client for interacting with the MobileWorkspacePreference builders.
+	MobileWorkspacePreference *MobileWorkspacePreferenceClient
 	// PairingCode is the client for interacting with the PairingCode builders.
 	PairingCode *PairingCodeClient
 	// SessionAttachment is the client for interacting with the SessionAttachment builders.
@@ -91,6 +94,7 @@ func (c *Client) init() {
 	c.MobileAccessGrant = NewMobileAccessGrantClient(c.config)
 	c.MobileDevice = NewMobileDeviceClient(c.config)
 	c.MobilePairingCode = NewMobilePairingCodeClient(c.config)
+	c.MobileWorkspacePreference = NewMobileWorkspacePreferenceClient(c.config)
 	c.PairingCode = NewPairingCodeClient(c.config)
 	c.SessionAttachment = NewSessionAttachmentClient(c.config)
 	c.User = NewUserClient(c.config)
@@ -184,23 +188,24 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:               ctx,
-		config:            cfg,
-		AccessPolicy:      NewAccessPolicyClient(cfg),
-		AdminSession:      NewAdminSessionClient(cfg),
-		ApprovalPolicy:    NewApprovalPolicyClient(cfg),
-		AttachmentBlob:    NewAttachmentBlobClient(cfg),
-		AuditEntry:        NewAuditEntryClient(cfg),
-		Device:            NewDeviceClient(cfg),
-		Expert:            NewExpertClient(cfg),
-		ExpertRelease:     NewExpertReleaseClient(cfg),
-		IdempotencyRecord: NewIdempotencyRecordClient(cfg),
-		MobileAccessGrant: NewMobileAccessGrantClient(cfg),
-		MobileDevice:      NewMobileDeviceClient(cfg),
-		MobilePairingCode: NewMobilePairingCodeClient(cfg),
-		PairingCode:       NewPairingCodeClient(cfg),
-		SessionAttachment: NewSessionAttachmentClient(cfg),
-		User:              NewUserClient(cfg),
+		ctx:                       ctx,
+		config:                    cfg,
+		AccessPolicy:              NewAccessPolicyClient(cfg),
+		AdminSession:              NewAdminSessionClient(cfg),
+		ApprovalPolicy:            NewApprovalPolicyClient(cfg),
+		AttachmentBlob:            NewAttachmentBlobClient(cfg),
+		AuditEntry:                NewAuditEntryClient(cfg),
+		Device:                    NewDeviceClient(cfg),
+		Expert:                    NewExpertClient(cfg),
+		ExpertRelease:             NewExpertReleaseClient(cfg),
+		IdempotencyRecord:         NewIdempotencyRecordClient(cfg),
+		MobileAccessGrant:         NewMobileAccessGrantClient(cfg),
+		MobileDevice:              NewMobileDeviceClient(cfg),
+		MobilePairingCode:         NewMobilePairingCodeClient(cfg),
+		MobileWorkspacePreference: NewMobileWorkspacePreferenceClient(cfg),
+		PairingCode:               NewPairingCodeClient(cfg),
+		SessionAttachment:         NewSessionAttachmentClient(cfg),
+		User:                      NewUserClient(cfg),
 	}, nil
 }
 
@@ -218,23 +223,24 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:               ctx,
-		config:            cfg,
-		AccessPolicy:      NewAccessPolicyClient(cfg),
-		AdminSession:      NewAdminSessionClient(cfg),
-		ApprovalPolicy:    NewApprovalPolicyClient(cfg),
-		AttachmentBlob:    NewAttachmentBlobClient(cfg),
-		AuditEntry:        NewAuditEntryClient(cfg),
-		Device:            NewDeviceClient(cfg),
-		Expert:            NewExpertClient(cfg),
-		ExpertRelease:     NewExpertReleaseClient(cfg),
-		IdempotencyRecord: NewIdempotencyRecordClient(cfg),
-		MobileAccessGrant: NewMobileAccessGrantClient(cfg),
-		MobileDevice:      NewMobileDeviceClient(cfg),
-		MobilePairingCode: NewMobilePairingCodeClient(cfg),
-		PairingCode:       NewPairingCodeClient(cfg),
-		SessionAttachment: NewSessionAttachmentClient(cfg),
-		User:              NewUserClient(cfg),
+		ctx:                       ctx,
+		config:                    cfg,
+		AccessPolicy:              NewAccessPolicyClient(cfg),
+		AdminSession:              NewAdminSessionClient(cfg),
+		ApprovalPolicy:            NewApprovalPolicyClient(cfg),
+		AttachmentBlob:            NewAttachmentBlobClient(cfg),
+		AuditEntry:                NewAuditEntryClient(cfg),
+		Device:                    NewDeviceClient(cfg),
+		Expert:                    NewExpertClient(cfg),
+		ExpertRelease:             NewExpertReleaseClient(cfg),
+		IdempotencyRecord:         NewIdempotencyRecordClient(cfg),
+		MobileAccessGrant:         NewMobileAccessGrantClient(cfg),
+		MobileDevice:              NewMobileDeviceClient(cfg),
+		MobilePairingCode:         NewMobilePairingCodeClient(cfg),
+		MobileWorkspacePreference: NewMobileWorkspacePreferenceClient(cfg),
+		PairingCode:               NewPairingCodeClient(cfg),
+		SessionAttachment:         NewSessionAttachmentClient(cfg),
+		User:                      NewUserClient(cfg),
 	}, nil
 }
 
@@ -266,8 +272,8 @@ func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
 		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
-		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode, c.PairingCode,
-		c.SessionAttachment, c.User,
+		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode,
+		c.MobileWorkspacePreference, c.PairingCode, c.SessionAttachment, c.User,
 	} {
 		n.Use(hooks...)
 	}
@@ -279,8 +285,8 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
 		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
-		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode, c.PairingCode,
-		c.SessionAttachment, c.User,
+		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode,
+		c.MobileWorkspacePreference, c.PairingCode, c.SessionAttachment, c.User,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -313,6 +319,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.MobileDevice.mutate(ctx, m)
 	case *MobilePairingCodeMutation:
 		return c.MobilePairingCode.mutate(ctx, m)
+	case *MobileWorkspacePreferenceMutation:
+		return c.MobileWorkspacePreference.mutate(ctx, m)
 	case *PairingCodeMutation:
 		return c.PairingCode.mutate(ctx, m)
 	case *SessionAttachmentMutation:
@@ -1920,6 +1928,139 @@ func (c *MobilePairingCodeClient) mutate(ctx context.Context, m *MobilePairingCo
 	}
 }
 
+// MobileWorkspacePreferenceClient is a client for the MobileWorkspacePreference schema.
+type MobileWorkspacePreferenceClient struct {
+	config
+}
+
+// NewMobileWorkspacePreferenceClient returns a client for the MobileWorkspacePreference from the given config.
+func NewMobileWorkspacePreferenceClient(c config) *MobileWorkspacePreferenceClient {
+	return &MobileWorkspacePreferenceClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mobileworkspacepreference.Hooks(f(g(h())))`.
+func (c *MobileWorkspacePreferenceClient) Use(hooks ...Hook) {
+	c.hooks.MobileWorkspacePreference = append(c.hooks.MobileWorkspacePreference, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mobileworkspacepreference.Intercept(f(g(h())))`.
+func (c *MobileWorkspacePreferenceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MobileWorkspacePreference = append(c.inters.MobileWorkspacePreference, interceptors...)
+}
+
+// Create returns a builder for creating a MobileWorkspacePreference entity.
+func (c *MobileWorkspacePreferenceClient) Create() *MobileWorkspacePreferenceCreate {
+	mutation := newMobileWorkspacePreferenceMutation(c.config, OpCreate)
+	return &MobileWorkspacePreferenceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MobileWorkspacePreference entities.
+func (c *MobileWorkspacePreferenceClient) CreateBulk(builders ...*MobileWorkspacePreferenceCreate) *MobileWorkspacePreferenceCreateBulk {
+	return &MobileWorkspacePreferenceCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MobileWorkspacePreferenceClient) MapCreateBulk(slice any, setFunc func(*MobileWorkspacePreferenceCreate, int)) *MobileWorkspacePreferenceCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MobileWorkspacePreferenceCreateBulk{err: fmt.Errorf("calling to MobileWorkspacePreferenceClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MobileWorkspacePreferenceCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MobileWorkspacePreferenceCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MobileWorkspacePreference.
+func (c *MobileWorkspacePreferenceClient) Update() *MobileWorkspacePreferenceUpdate {
+	mutation := newMobileWorkspacePreferenceMutation(c.config, OpUpdate)
+	return &MobileWorkspacePreferenceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MobileWorkspacePreferenceClient) UpdateOne(_m *MobileWorkspacePreference) *MobileWorkspacePreferenceUpdateOne {
+	mutation := newMobileWorkspacePreferenceMutation(c.config, OpUpdateOne, withMobileWorkspacePreference(_m))
+	return &MobileWorkspacePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MobileWorkspacePreferenceClient) UpdateOneID(id int) *MobileWorkspacePreferenceUpdateOne {
+	mutation := newMobileWorkspacePreferenceMutation(c.config, OpUpdateOne, withMobileWorkspacePreferenceID(id))
+	return &MobileWorkspacePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MobileWorkspacePreference.
+func (c *MobileWorkspacePreferenceClient) Delete() *MobileWorkspacePreferenceDelete {
+	mutation := newMobileWorkspacePreferenceMutation(c.config, OpDelete)
+	return &MobileWorkspacePreferenceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MobileWorkspacePreferenceClient) DeleteOne(_m *MobileWorkspacePreference) *MobileWorkspacePreferenceDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MobileWorkspacePreferenceClient) DeleteOneID(id int) *MobileWorkspacePreferenceDeleteOne {
+	builder := c.Delete().Where(mobileworkspacepreference.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.SetOp(OpDeleteOne)
+	return &MobileWorkspacePreferenceDeleteOne{builder}
+}
+
+// Query returns a query builder for MobileWorkspacePreference.
+func (c *MobileWorkspacePreferenceClient) Query() *MobileWorkspacePreferenceQuery {
+	return &MobileWorkspacePreferenceQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMobileWorkspacePreference},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MobileWorkspacePreference entity by its id.
+func (c *MobileWorkspacePreferenceClient) Get(ctx context.Context, id int) (*MobileWorkspacePreference, error) {
+	return c.Query().Where(mobileworkspacepreference.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MobileWorkspacePreferenceClient) GetX(ctx context.Context, id int) *MobileWorkspacePreference {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MobileWorkspacePreferenceClient) Hooks() []Hook {
+	return c.hooks.MobileWorkspacePreference
+}
+
+// Interceptors returns the client interceptors.
+func (c *MobileWorkspacePreferenceClient) Interceptors() []Interceptor {
+	return c.inters.MobileWorkspacePreference
+}
+
+func (c *MobileWorkspacePreferenceClient) mutate(ctx context.Context, m *MobileWorkspacePreferenceMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MobileWorkspacePreferenceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MobileWorkspacePreferenceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MobileWorkspacePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MobileWorkspacePreferenceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MobileWorkspacePreference mutation op: %q", m.Op())
+	}
+}
+
 // PairingCodeClient is a client for the PairingCode schema.
 type PairingCodeClient struct {
 	config
@@ -2324,12 +2465,14 @@ type (
 	hooks struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
 		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
-		MobilePairingCode, PairingCode, SessionAttachment, User []ent.Hook
+		MobilePairingCode, MobileWorkspacePreference, PairingCode, SessionAttachment,
+		User []ent.Hook
 	}
 	inters struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
 		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
-		MobilePairingCode, PairingCode, SessionAttachment, User []ent.Interceptor
+		MobilePairingCode, MobileWorkspacePreference, PairingCode, SessionAttachment,
+		User []ent.Interceptor
 	}
 )
 

@@ -223,6 +223,44 @@
       },
       "additionalProperties": false
     },
+    "MobileOwnedDevice": {
+      "type": "object",
+      "description": "Credential-free summary of a desktop owned by the current mobile user. Visibility affects counts, not membership.",
+      "required": [
+        "deviceId",
+        "deviceName",
+        "connectorVersion",
+        "status",
+        "online",
+        "visibleWorkspaceCount",
+        "totalWorkspaceCount"
+      ],
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "deviceName": {"type": "string", "minLength": 1},
+        "connectorVersion": {"type": "string"},
+        "status": {
+          "type": "string",
+          "enum": ["waiting_desktop_authorization", "online", "offline", "revoked"]
+        },
+        "online": {"type": "boolean"},
+        "lastSeenAt": {"type": "string", "format": "date-time"},
+        "visibleWorkspaceCount": {"type": "integer", "minimum": 0},
+        "totalWorkspaceCount": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "MobileOwnedDeviceListResponse": {
+      "type": "object",
+      "required": ["devices"],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/MobileOwnedDevice"}
+        }
+      },
+      "additionalProperties": false
+    },
     "MobileWorkspaceSummary": {
       "type": "object",
       "required": [

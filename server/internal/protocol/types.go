@@ -114,14 +114,16 @@ type PairChallenge struct {
 	RequestID    string    `json:"requestId"`
 	DeviceID     string    `json:"deviceId"`
 	Fingerprint  string    `json:"fingerprint"`
+	OwnerAccount string    `json:"ownerAccount,omitempty"`
 	PairingToken string    `json:"pairingToken"`
 	ExpiresAt    time.Time `json:"expiresAt"`
 }
 
 type Workspace struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Path          string `json:"path"`
+	MobileVisible *bool  `json:"mobileVisible,omitempty"`
 }
 
 type PairAuthorize struct {
@@ -201,6 +203,7 @@ type Device struct {
 	DeviceName       string      `json:"deviceName"`
 	Fingerprint      string      `json:"fingerprint"`
 	ConnectorVersion string      `json:"connectorVersion"`
+	OwnerUserID      string      `json:"ownerUserId,omitempty"`
 	Status           string      `json:"status"`
 	Workspaces       []Workspace `json:"workspaces"`
 	Scopes           []string    `json:"scopes"`
@@ -310,6 +313,23 @@ type MobileMeResponse struct {
 
 type MobileDeviceListResponse struct {
 	Devices []MobileDevice `json:"devices"`
+}
+
+// MobileOwnedDevice is a credential-free device-directory summary. Ownership,
+// not workspace visibility, determines membership in this list.
+type MobileOwnedDevice struct {
+	DeviceID              string     `json:"deviceId"`
+	DeviceName            string     `json:"deviceName"`
+	ConnectorVersion      string     `json:"connectorVersion"`
+	Status                string     `json:"status"`
+	Online                bool       `json:"online"`
+	LastSeenAt            *time.Time `json:"lastSeenAt,omitempty"`
+	VisibleWorkspaceCount int        `json:"visibleWorkspaceCount"`
+	TotalWorkspaceCount   int        `json:"totalWorkspaceCount"`
+}
+
+type MobileOwnedDeviceListResponse struct {
+	Devices []MobileOwnedDevice `json:"devices"`
 }
 
 type DeviceListResponse struct {

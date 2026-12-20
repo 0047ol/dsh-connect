@@ -355,8 +355,8 @@ func (s *Server) validateAccessPolicyRules(ctx context.Context, rules []store.Ac
 	return result, nil
 }
 
-// policyAccess is the immutable, per-request projection of all enabled policies
-// assigned to one user. Missing devices, workspaces and scopes are denied.
+// policyAccess is the immutable, per-request union of enabled policies and
+// ownership-derived access. Missing devices, workspaces and scopes are denied.
 type policyAccess struct {
 	policyIDs []string
 	byDevice  map[string]map[string]map[string]struct{}
@@ -391,6 +391,31 @@ func (s *Server) policyAccessForUser(ctx context.Context, userID string) (policy
 				for _, scope := range rule.Scopes {
 					scopes[scope] = struct{}{}
 				}
+			}
+		}
+	}
+	devices, err := s.store.Devices(ctx)
+	if err != nil {
+		return policyAccess{}, err
+	}
+	for _, record := range devices {
+		device := record.Device
+		if device.OwnerUserID != userID || device.Status == "revoked" || device.Status == "waiting_desktop_authorization" {
+			continue
+		}
+		workspaces := access.byDevice[device.DeviceID]
+		if workspaces == nil {
+			workspaces = make(map[string]map[string]struct{})
+			access.byDevice[device.DeviceID] = workspaces
+		}
+		for _, workspace := range device.Workspaces {
+			scopes := workspaces[workspace.ID]
+			if scopes == nil {
+				scopes = make(map[string]struct{})
+				workspaces[workspace.ID] = scopes
+			}
+			for _, scope := range device.Scopes {
+				scopes[scope] = struct{}{}
 			}
 		}
 	}

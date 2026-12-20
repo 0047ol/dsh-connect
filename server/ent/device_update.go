@@ -255,6 +255,9 @@ func (_u *DeviceUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.ConnectorVersion(); ok {
 		_spec.SetField(device.FieldConnectorVersion, field.TypeString, value)
 	}
+	if _u.mutation.OwnerUserIDCleared() {
+		_spec.ClearField(device.FieldOwnerUserID, field.TypeString)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(device.FieldStatus, field.TypeString, value)
 	}
@@ -575,6 +578,9 @@ func (_u *DeviceUpdateOne) sqlSave(ctx context.Context) (_node *Device, err erro
 	}
 	if value, ok := _u.mutation.ConnectorVersion(); ok {
 		_spec.SetField(device.FieldConnectorVersion, field.TypeString, value)
+	}
+	if _u.mutation.OwnerUserIDCleared() {
+		_spec.ClearField(device.FieldOwnerUserID, field.TypeString)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(device.FieldStatus, field.TypeString, value)

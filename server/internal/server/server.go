@@ -26,6 +26,7 @@ type Server struct {
 	mobileLoginRateLimiter *mobileLoginRateLimiter
 	speechMu               sync.Mutex
 	speechOperations       map[string]speechOperation
+	mobilePermissionMu     sync.RWMutex
 	handler                http.Handler
 	closeOnce              sync.Once
 }

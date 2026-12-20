@@ -26,7 +26,8 @@ func (s *Server) handleMobileQueueList(w http.ResponseWriter, r *http.Request) {
 		}
 		params["itemId"], params["offset"], params["revision"] = itemID, offset, query.Get("revision")
 	}
-	if _, e := s.authorizeMobileSession(r, deviceID, workspaceID, sessionID, "read"); e != nil {
+	actor, e := s.authorizeMobileSession(r, deviceID, workspaceID, sessionID, "read")
+	if e != nil {
 		writeAPIError(w, *e)
 		return
 	}
@@ -49,6 +50,20 @@ func (s *Server) handleMobileQueueList(w http.ResponseWriter, r *http.Request) {
 		if !validID(item.ID) || (item.RequestID != "" && !validID(item.RequestID)) {
 			writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "invalid desktop queue item", false))
 			return
+		}
+	}
+	promptRequestIDs, err := s.store.PromptRequestIDsForActor(r.Context(), actor.User.ID, deviceID)
+	if err != nil {
+		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not restore mobile queue request ids", true))
+		return
+	}
+	originalByWire := make(map[string]string, len(promptRequestIDs))
+	for _, original := range promptRequestIDs {
+		originalByWire[mobileWireRequestID(actor.User.ID, original)] = original
+	}
+	for index := range page.Items {
+		if original, exists := originalByWire[page.Items[index].RequestID]; exists {
+			page.Items[index].RequestID = original
 		}
 	}
 	writeJSON(w, http.StatusOK, page)

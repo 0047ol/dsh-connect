@@ -42,6 +42,20 @@ func (_c *DeviceCreate) SetConnectorVersion(v string) *DeviceCreate {
 	return _c
 }
 
+// SetOwnerUserID sets the "owner_user_id" field.
+func (_c *DeviceCreate) SetOwnerUserID(v string) *DeviceCreate {
+	_c.mutation.SetOwnerUserID(v)
+	return _c
+}
+
+// SetNillableOwnerUserID sets the "owner_user_id" field if the given value is not nil.
+func (_c *DeviceCreate) SetNillableOwnerUserID(v *string) *DeviceCreate {
+	if v != nil {
+		_c.SetOwnerUserID(*v)
+	}
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *DeviceCreate) SetStatus(v string) *DeviceCreate {
 	_c.mutation.SetStatus(v)
@@ -285,6 +299,10 @@ func (_c *DeviceCreate) createSpec() (*Device, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ConnectorVersion(); ok {
 		_spec.SetField(device.FieldConnectorVersion, field.TypeString, value)
 		_node.ConnectorVersion = value
+	}
+	if value, ok := _c.mutation.OwnerUserID(); ok {
+		_spec.SetField(device.FieldOwnerUserID, field.TypeString, value)
+		_node.OwnerUserID = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(device.FieldStatus, field.TypeString, value)
@@ -546,6 +564,9 @@ func (u *DeviceUpsertOne) UpdateNewValues() *DeviceUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		if _, exists := u.create.mutation.ID(); exists {
 			s.SetIgnore(device.FieldID)
+		}
+		if _, exists := u.create.mutation.OwnerUserID(); exists {
+			s.SetIgnore(device.FieldOwnerUserID)
 		}
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(device.FieldCreatedAt)
@@ -945,6 +966,9 @@ func (u *DeviceUpsertBulk) UpdateNewValues() *DeviceUpsertBulk {
 		for _, b := range u.create.builders {
 			if _, exists := b.mutation.ID(); exists {
 				s.SetIgnore(device.FieldID)
+			}
+			if _, exists := b.mutation.OwnerUserID(); exists {
+				s.SetIgnore(device.FieldOwnerUserID)
 			}
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(device.FieldCreatedAt)

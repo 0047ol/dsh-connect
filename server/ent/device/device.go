@@ -19,6 +19,8 @@ const (
 	FieldFingerprint = "fingerprint"
 	// FieldConnectorVersion holds the string denoting the connector_version field in the database.
 	FieldConnectorVersion = "connector_version"
+	// FieldOwnerUserID holds the string denoting the owner_user_id field in the database.
+	FieldOwnerUserID = "owner_user_id"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldWorkspaces holds the string denoting the workspaces field in the database.
@@ -47,6 +49,7 @@ var Columns = []string{
 	FieldDeviceName,
 	FieldFingerprint,
 	FieldConnectorVersion,
+	FieldOwnerUserID,
 	FieldStatus,
 	FieldWorkspaces,
 	FieldScopes,
@@ -102,6 +105,11 @@ func ByFingerprint(opts ...sql.OrderTermOption) OrderOption {
 // ByConnectorVersion orders the results by the connector_version field.
 func ByConnectorVersion(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldConnectorVersion, opts...).ToFunc()
+}
+
+// ByOwnerUserID orders the results by the owner_user_id field.
+func ByOwnerUserID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOwnerUserID, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.

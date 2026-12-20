@@ -28,6 +28,70 @@ func TestMobileSchemaSupportsEffectiveWorkspaceScopes(t *testing.T) {
 	requireSchemaEnum(t, workspaceViewScopes, "read", "prompt", "approve", "cancel", "speech")
 }
 
+func TestPersonalSaaSOpenAPIAndSchemas(t *testing.T) {
+	raw, err := os.ReadFile("../../../protocol/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse OpenAPI: %v", err)
+	}
+	operations := map[string]map[string]string{
+		"/v1/me/pairing-codes":                     {"get": "listPersonalDesktopPairingCodes", "post": "createPersonalDesktopPairingCode"},
+		"/v1/me/desktop-devices":                   {"get": "listPersonalDesktopDevices"},
+		"/v1/me/desktop-devices/{deviceId}":        {"patch": "renamePersonalDesktopDevice"},
+		"/v1/me/desktop-devices/{deviceId}/revoke": {"post": "revokePersonalDesktopDevice"},
+		"/v1/me/desktop-devices/{deviceId}/workspaces/{workspaceId}/mobile-visibility": {"put": "setPersonalMobileWorkspaceVisibility"},
+		"/v1/me/mobile-devices":                         {"get": "listPersonalMobileDevices"},
+		"/v1/me/mobile-devices/{mobileDeviceId}/revoke": {"post": "revokePersonalMobileDevice"},
+		"/v1/mobile/devices":                            {"get": "listMobileOwnedDevices"},
+	}
+	for path, methods := range operations {
+		for method, operationID := range methods {
+			node, ok := spec.Paths[path][method]
+			if !ok {
+				t.Errorf("missing operation %s %s", method, path)
+				continue
+			}
+			var operation struct {
+				OperationID string `yaml:"operationId"`
+			}
+			if err := node.Decode(&operation); err != nil || operation.OperationID != operationID {
+				t.Errorf("operation %s %s=%q err=%v; want %q", method, path, operation.OperationID, err, operationID)
+			}
+		}
+		if _, exists := spec.Paths[path]["delete"]; exists {
+			t.Errorf("self-service path unexpectedly exposes DELETE: %s", path)
+		}
+	}
+	visibility := readSchemaNode(t, "personal.schema.json", "$defs", "MobileVisibilityRequest")
+	requireSchemaProperties(t, visibility, "visible")
+	if visibility["additionalProperties"] != false {
+		t.Fatal("visibility request must reject every unknown field")
+	}
+	if _, ok := schemaStringSet(t, visibility, "required")["visible"]; !ok {
+		t.Fatal("visibility request must require visible")
+	}
+	owned := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileOwnedDevice")
+	requireSchemaProperties(t, owned, "deviceId", "deviceName", "connectorVersion", "status", "online", "lastSeenAt", "visibleWorkspaceCount", "totalWorkspaceCount")
+	for _, forbidden := range []string{"path", "workspaces", "fingerprint", "deviceToken", "deviceTokenHash", "pairingTokenHash", "scopes"} {
+		if _, exists := owned["properties"].(map[string]any)[forbidden]; exists {
+			t.Errorf("owned device summary leaks %s", forbidden)
+		}
+	}
+	workspace := readSchemaNode(t, "common.schema.json", "$defs", "Workspace")
+	if _, exists := workspace["properties"].(map[string]any)["mobileVisible"]; !exists {
+		t.Fatal("self-service Workspace DTO lacks optional mobileVisible")
+	}
+	device := readSchemaNode(t, "common.schema.json", "$defs", "Device")
+	if _, exists := device["properties"].(map[string]any)["ownerUserId"]; !exists {
+		t.Fatal("Device DTO lacks optional ownerUserId")
+	}
+}
+
 func TestSpeechRequestSchemasMatchGoDTOs(t *testing.T) {
 	tests := []struct {
 		name   string

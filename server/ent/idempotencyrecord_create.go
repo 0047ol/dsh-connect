@@ -28,6 +28,20 @@ func (_c *IdempotencyRecordCreate) SetRequestID(v string) *IdempotencyRecordCrea
 	return _c
 }
 
+// SetActorUserID sets the "actor_user_id" field.
+func (_c *IdempotencyRecordCreate) SetActorUserID(v string) *IdempotencyRecordCreate {
+	_c.mutation.SetActorUserID(v)
+	return _c
+}
+
+// SetNillableActorUserID sets the "actor_user_id" field if the given value is not nil.
+func (_c *IdempotencyRecordCreate) SetNillableActorUserID(v *string) *IdempotencyRecordCreate {
+	if v != nil {
+		_c.SetActorUserID(*v)
+	}
+	return _c
+}
+
 // SetMethod sets the "method" field.
 func (_c *IdempotencyRecordCreate) SetMethod(v string) *IdempotencyRecordCreate {
 	_c.mutation.SetMethod(v)
@@ -155,6 +169,10 @@ func (_c *IdempotencyRecordCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *IdempotencyRecordCreate) defaults() {
+	if _, ok := _c.mutation.ActorUserID(); !ok {
+		v := idempotencyrecord.DefaultActorUserID
+		_c.mutation.SetActorUserID(v)
+	}
 	if _, ok := _c.mutation.ErrorRetryable(); !ok {
 		v := idempotencyrecord.DefaultErrorRetryable
 		_c.mutation.SetErrorRetryable(v)
@@ -223,6 +241,10 @@ func (_c *IdempotencyRecordCreate) createSpec() (*IdempotencyRecord, *sqlgraph.C
 	if value, ok := _c.mutation.RequestID(); ok {
 		_spec.SetField(idempotencyrecord.FieldRequestID, field.TypeString, value)
 		_node.RequestID = value
+	}
+	if value, ok := _c.mutation.ActorUserID(); ok {
+		_spec.SetField(idempotencyrecord.FieldActorUserID, field.TypeString, value)
+		_node.ActorUserID = value
 	}
 	if value, ok := _c.mutation.Method(); ok {
 		_spec.SetField(idempotencyrecord.FieldMethod, field.TypeString, value)
@@ -461,6 +483,9 @@ func (u *IdempotencyRecordUpsertOne) UpdateNewValues() *IdempotencyRecordUpsertO
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		if _, exists := u.create.mutation.RequestID(); exists {
 			s.SetIgnore(idempotencyrecord.FieldRequestID)
+		}
+		if _, exists := u.create.mutation.ActorUserID(); exists {
+			s.SetIgnore(idempotencyrecord.FieldActorUserID)
 		}
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(idempotencyrecord.FieldCreatedAt)
@@ -828,6 +853,9 @@ func (u *IdempotencyRecordUpsertBulk) UpdateNewValues() *IdempotencyRecordUpsert
 		for _, b := range u.create.builders {
 			if _, exists := b.mutation.RequestID(); exists {
 				s.SetIgnore(idempotencyrecord.FieldRequestID)
+			}
+			if _, exists := b.mutation.ActorUserID(); exists {
+				s.SetIgnore(idempotencyrecord.FieldActorUserID)
 			}
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(idempotencyrecord.FieldCreatedAt)

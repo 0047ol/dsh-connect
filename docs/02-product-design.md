@@ -9,7 +9,7 @@
 
 一句话：
 
-> 让用户离开电脑后仍能安全地查看、推进和审批 DSH 会话；让管理员治理谁能控制哪台桌面、访问哪些工作区、执行什么操作以及发生过什么。
+> 让用户自助接入自己的 DSH 桌面，离开电脑后仍能安全地查看、推进和审批会话；让管理员治理跨用户共享、平台策略和安全审计。
 
 ### 产品原则
 
@@ -47,6 +47,7 @@ Organization
 │   └── Role / Group
 ├── Desktop Device
 │   ├── Connector Identity
+│   ├── Owner User
 │   └── Workspace Grant
 ├── Session
 ├── Command / RequestId
@@ -56,6 +57,8 @@ Organization
 
 - Desktop Device 与 Mobile Device 分开管理、分别吊销。
 - Workspace Grant 是远程访问的主要资源边界。
+- 个人配对码在消费时写入设备所有者；所有者自动获得桌面当前明确开放的范围，无需管理员再创建策略。跨用户共享继续使用 AccessPolicy。
+- 移动空间展示偏好按用户隔离，不是桌面授权；全部空间隐藏时本人设备目录仍保留。
 - Session 始终属于桌面 DSH，不因远程展示而迁移所有权。
 
 ## 4. 移动 App 信息架构
@@ -193,7 +196,7 @@ pending / allowed / rejected / expired / consumed_elsewhere / cancelled
 - 活跃会话数。
 - 最后在线和连接质量。
 
-提供“DSH 桌面如何接入？”说明入口，链接到桌面配对流程。
+提供“DSH 桌面如何接入？”说明入口，链接到桌面配对流程。按“我的设备 / 共享设备”分组；本人设备不受空间隐藏影响，零会话首页可直接进入现有新建会话页。
 
 设备详情：
 
@@ -254,6 +257,8 @@ pending / allowed / rejected / expired / consumed_elsewhere / cancelled
 - 网络离线和自动重连。
 
 ## 6. Web 管理后台信息架构
+
+普通 Member 使用独立个人工作台：`我的设备｜登录设备`。在“我的设备”自助生成配对码、改名、解除接入，并按空间设置“在手机端显示”；开关对当前账号所有手机生效，Server 同步过滤直接 API、WSS、附件与审批，不影响桌面或其他用户。Owner/Admin/Auditor 继续使用下列管理导航，跨用户共享仍由访问策略控制。
 
 ```text
 概览

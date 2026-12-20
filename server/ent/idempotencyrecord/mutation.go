@@ -17,6 +17,7 @@ type Mutation struct {
 	op              ent.Op
 	typ             string
 	request_id      *string
+	actor_user_id   *string
 	method          *string
 	device_id       *string
 	request_hash    *string
@@ -62,6 +63,38 @@ func (m *Mutation) RequestID() (r string, exists bool) {
 // ResetRequestID resets all changes to the "request_id" field.
 func (m *Mutation) ResetRequestID() {
 	m.request_id = nil
+}
+
+// SetActorUserID sets the "actor_user_id" field.
+func (m *Mutation) SetActorUserID(s string) {
+	m.actor_user_id = &s
+}
+
+// ActorUserID returns the value of the "actor_user_id" field in the mutation.
+func (m *Mutation) ActorUserID() (r string, exists bool) {
+	v := m.actor_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearActorUserID clears the value of the "actor_user_id" field.
+func (m *Mutation) ClearActorUserID() {
+	m.actor_user_id = nil
+	m.clearedFields[FieldActorUserID] = struct{}{}
+}
+
+// ActorUserIDCleared returns if the "actor_user_id" field was cleared in this mutation.
+func (m *Mutation) ActorUserIDCleared() bool {
+	_, ok := m.clearedFields[FieldActorUserID]
+	return ok
+}
+
+// ResetActorUserID resets all changes to the "actor_user_id" field.
+func (m *Mutation) ResetActorUserID() {
+	m.actor_user_id = nil
+	delete(m.clearedFields, FieldActorUserID)
 }
 
 // SetMethod sets the "method" field.
@@ -340,9 +373,12 @@ func (m *Mutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *Mutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.request_id != nil {
 		fields = append(fields, FieldRequestID)
+	}
+	if m.actor_user_id != nil {
+		fields = append(fields, FieldActorUserID)
 	}
 	if m.method != nil {
 		fields = append(fields, FieldMethod)
@@ -384,6 +420,8 @@ func (m *Mutation) Field(name string) (ent.Value, bool) {
 	switch name {
 	case FieldRequestID:
 		return m.RequestID()
+	case FieldActorUserID:
+		return m.ActorUserID()
 	case FieldMethod:
 		return m.Method()
 	case FieldDeviceID:
@@ -426,6 +464,13 @@ func (m *Mutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequestID(v)
+		return nil
+	case FieldActorUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActorUserID(v)
 		return nil
 	case FieldMethod:
 		v, ok := value.(string)
@@ -527,6 +572,9 @@ func (m *Mutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *Mutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(FieldActorUserID) {
+		fields = append(fields, FieldActorUserID)
+	}
 	if m.FieldCleared(FieldResult) {
 		fields = append(fields, FieldResult)
 	}
@@ -553,6 +601,9 @@ func (m *Mutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *Mutation) ClearField(name string) error {
 	switch name {
+	case FieldActorUserID:
+		m.ClearActorUserID()
+		return nil
 	case FieldResult:
 		m.ClearResult()
 		return nil
@@ -575,6 +626,9 @@ func (m *Mutation) ResetField(name string) error {
 	switch name {
 	case FieldRequestID:
 		m.ResetRequestID()
+		return nil
+	case FieldActorUserID:
+		m.ResetActorUserID()
 		return nil
 	case FieldMethod:
 		m.ResetMethod()

@@ -5,6 +5,7 @@ import {
   createMobileSession,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileOwnedDevices,
   getMobileSessionModel,
   getSessionPreset,
   getSessionExpert,
@@ -415,6 +416,36 @@ test('user access policies become a read-only active permission view', async (t)
     scopes: ['read', 'prompt'],
     status: 'active',
   });
+});
+
+test('owned desktop inventory uses Mobile Bearer and preserves visibility counts', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  let authorization = '';
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    return new Response(JSON.stringify({
+      devices: [{
+        deviceId: 'dev-owned',
+        deviceName: 'My workstation',
+        connectorVersion: '1.2.0',
+        status: 'active',
+        online: true,
+        lastSeenAt: '2026-12-19T12:00:00.000Z',
+        visibleWorkspaceCount: 0,
+        totalWorkspaceCount: 4,
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const result = await getMobileOwnedDevices('https://connect.example.com/', 'mobile-token');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/devices');
+  assert.equal(authorization, 'Bearer mobile-token');
+  assert.equal(result.devices[0]?.visibleWorkspaceCount, 0);
+  assert.equal(result.devices[0]?.totalWorkspaceCount, 4);
+  assert.equal(result.devices[0]?.lastSeenAt, '2026-12-19T12:00:00.000Z');
 });
 
 test('workspace responses do not require a device grant id', async (t) => {

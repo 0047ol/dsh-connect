@@ -52,10 +52,20 @@ func TestRouteTableCompatibility(t *testing.T) {
 	add(http.MethodPost, "/v1/admin/experts/submissions/{releaseId}/reject")
 	add(http.MethodPost, "/v1/admin/experts/versions/{releaseId}/withdraw")
 
+	add(http.MethodGet, "/v1/me/pairing-codes")
+	add(http.MethodPost, "/v1/me/pairing-codes")
+	add(http.MethodGet, "/v1/me/desktop-devices")
+	add(http.MethodPatch, "/v1/me/desktop-devices/{deviceId}")
+	add(http.MethodPost, "/v1/me/desktop-devices/{deviceId}/revoke")
+	add(http.MethodPut, "/v1/me/desktop-devices/{deviceId}/workspaces/{workspaceId}/mobile-visibility")
+	add(http.MethodGet, "/v1/me/mobile-devices")
+	add(http.MethodPost, "/v1/me/mobile-devices/{mobileDeviceId}/revoke")
+
 	add(http.MethodPost, "/v1/mobile/auth/login")
 	add(http.MethodPost, "/v1/mobile/auth/refresh")
 	add(http.MethodPost, "/v1/mobile/auth/logout")
 	add(http.MethodGet, "/v1/mobile/me")
+	add(http.MethodGet, "/v1/mobile/devices")
 	add(http.MethodGet, "/v1/mobile/events/ws")
 	add(http.MethodGet, "/v1/mobile/access")
 	add(http.MethodGet, "/v1/mobile/workspaces")
@@ -226,6 +236,9 @@ func TestHTTPRouteCompatibility(t *testing.T) {
 				if test.wantedOrigin != "" && response.Header().Get("Access-Control-Allow-Credentials") != "true" {
 					t.Fatal("credentialed CORS response is missing Access-Control-Allow-Credentials")
 				}
+				if test.wantedOrigin != "" && response.Header().Get("Access-Control-Allow-Methods") != "GET, POST, PATCH, PUT, DELETE, OPTIONS" {
+					t.Fatalf("Access-Control-Allow-Methods=%q; PUT is required", response.Header().Get("Access-Control-Allow-Methods"))
+				}
 			})
 		}
 	})
@@ -248,6 +261,8 @@ func TestRouteCredentialBoundaries(t *testing.T) {
 		{name: "admin session reaches Admin", method: http.MethodGet, path: "/v1/admin/overview", token: adminToken, wantStatus: http.StatusOK},
 		{name: "bootstrap reaches Admin as owner", method: http.MethodGet, path: "/v1/admin/mobile-devices", token: testBootstrapToken, wantStatus: http.StatusOK},
 		{name: "mobile token rejected by Admin", method: http.MethodGet, path: "/v1/admin/auth/me", token: phone.AccessToken, wantStatus: http.StatusUnauthorized, wantCode: protocol.CodeUnauthorized},
+		{name: "admin session reaches personal resources", method: http.MethodGet, path: "/v1/me/desktop-devices", token: adminToken, wantStatus: http.StatusOK},
+		{name: "mobile token rejected by personal resources", method: http.MethodGet, path: "/v1/me/desktop-devices", token: phone.AccessToken, wantStatus: http.StatusUnauthorized, wantCode: protocol.CodeUnauthorized},
 		{name: "connector token rejected by Admin", method: http.MethodGet, path: "/v1/admin/overview", token: connector.deviceToken, wantStatus: http.StatusUnauthorized, wantCode: protocol.CodeUnauthorized},
 		{name: "admin session rejected by bootstrap debug", method: http.MethodGet, path: "/v1/devices", token: adminToken, wantStatus: http.StatusUnauthorized, wantCode: protocol.CodeUnauthorized},
 		{name: "mobile token rejected by bootstrap debug", method: http.MethodGet, path: "/v1/devices", token: phone.AccessToken, wantStatus: http.StatusUnauthorized, wantCode: protocol.CodeUnauthorized},

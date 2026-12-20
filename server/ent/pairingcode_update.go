@@ -123,6 +123,12 @@ func (_u *PairingCodeUpdate) sqlSave(ctx context.Context) (_node int, err error)
 			}
 		}
 	}
+	if _u.mutation.CreatedByUserIDCleared() {
+		_spec.ClearField(pairingcode.FieldCreatedByUserID, field.TypeString)
+	}
+	if _u.mutation.OwnerUserIDCleared() {
+		_spec.ClearField(pairingcode.FieldOwnerUserID, field.TypeString)
+	}
 	if value, ok := _u.mutation.ExpiresAt(); ok {
 		_spec.SetField(pairingcode.FieldExpiresAt, field.TypeTime, value)
 	}
@@ -282,6 +288,12 @@ func (_u *PairingCodeUpdateOne) sqlSave(ctx context.Context) (_node *PairingCode
 				ps[i](selector)
 			}
 		}
+	}
+	if _u.mutation.CreatedByUserIDCleared() {
+		_spec.ClearField(pairingcode.FieldCreatedByUserID, field.TypeString)
+	}
+	if _u.mutation.OwnerUserIDCleared() {
+		_spec.ClearField(pairingcode.FieldOwnerUserID, field.TypeString)
 	}
 	if value, ok := _u.mutation.ExpiresAt(); ok {
 		_spec.SetField(pairingcode.FieldExpiresAt, field.TypeTime, value)

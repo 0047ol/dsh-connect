@@ -42,6 +42,7 @@ type connectorConn struct {
 
 func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 	var deviceID string
+	var deviceTokenHash string
 	authenticated := false
 	if header := r.Header.Get("Authorization"); header != "" {
 		token, ok := bearerToken(header)
@@ -49,7 +50,8 @@ func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, protocol.NewError(protocol.CodeUnauthorized, "valid device bearer token required", false))
 			return
 		}
-		record, err := s.store.AuthenticateDevice(r.Context(), store.HashToken(token), nowUTC())
+		deviceTokenHash = store.HashToken(token)
+		record, err := s.store.AuthenticateDevice(r.Context(), deviceTokenHash, nowUTC())
 		if err != nil {
 			writeAPIError(w, protocol.NewError(protocol.CodeUnauthorized, "device token is invalid or device is not authorized", false))
 			return
@@ -82,6 +84,18 @@ func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 		log.Printf("connector connection rejected deviceId=%s reason=server_shutting_down", deviceID)
 		_ = connection.Close(websocket.StatusGoingAway, "server shutting down")
 		return
+	}
+	if authenticated {
+		// Revocation may race the first credential check and Hub registration.
+		// Revalidate after the connection is addressable so disconnectDesktops
+		// either finds it now or this final check rejects it here.
+		current, err := s.store.Device(r.Context(), deviceID)
+		if err != nil || current.Device.Status == "revoked" || current.Device.Status == "waiting_desktop_authorization" ||
+			current.DeviceTokenHash == "" || !tokensEqual(current.DeviceTokenHash, deviceTokenHash) {
+			c.shutdown("device credential revoked during connection")
+			c.close()
+			return
+		}
 	}
 	authMode := "pairing"
 	if authenticated {
@@ -271,9 +285,23 @@ func (c *connectorConn) handlePairStart(data []byte) bool {
 		return false
 	}
 	c.pendingDevice = deviceID
+	ownerAccount := ""
+	paired, err := c.server.store.Device(context.Background(), deviceID)
+	if err != nil {
+		c.sendError(request.RequestID, protocol.NewError(protocol.CodeInternalError, "could not load pairing ownership", true))
+		return false
+	}
+	if paired.Device.OwnerUserID != "" {
+		owner, err := c.server.store.UserByID(context.Background(), paired.Device.OwnerUserID)
+		if err != nil || owner.Status != store.UserStatusActive {
+			c.sendError(request.RequestID, protocol.NewError(protocol.CodePairingCodeInvalid, "pairing code owner is unavailable", false))
+			return false
+		}
+		ownerAccount = owner.DisplayName + " (" + owner.Email + ")"
+	}
 	challenge := protocol.PairChallenge{
 		V: protocol.Version, Type: protocol.TypePairChallenge, RequestID: request.RequestID,
-		DeviceID: deviceID, Fingerprint: print, PairingToken: pairingToken, ExpiresAt: expiresAt,
+		DeviceID: deviceID, Fingerprint: print, OwnerAccount: ownerAccount, PairingToken: pairingToken, ExpiresAt: expiresAt,
 	}
 	if err := c.writeJSON(context.Background(), challenge); err != nil {
 		log.Printf("connector pair.start challenge write failed requestId=%q deviceId=%s: %v", request.RequestID, deviceID, err)
@@ -315,6 +343,14 @@ func (c *connectorConn) handlePairAuthorize(data []byte) bool {
 		log.Printf("connector pair.authorize hub registration failed requestId=%q deviceId=%s", request.RequestID, c.deviceID)
 		c.sendError(request.RequestID, commandError)
 		c.server.audit(store.AuditEntry{OccurredAt: now, Actor: "connector", Action: "pair.authorize", RequestID: request.RequestID, DeviceID: c.deviceID, Result: "error", ErrorCode: commandError.Code})
+		return false
+	}
+	current, err := c.server.store.Device(context.Background(), c.deviceID)
+	if err != nil || current.Device.Status == "revoked" || current.Device.Status == "waiting_desktop_authorization" ||
+		current.DeviceTokenHash == "" || !tokensEqual(current.DeviceTokenHash, store.HashToken(deviceToken)) {
+		c.sendError(request.RequestID, protocol.NewError(protocol.CodePairingChallengeInvalid, "device authorization changed during pairing; start again with a new code", false))
+		c.shutdown("device credential revoked during pairing")
+		c.close()
 		return false
 	}
 	complete := protocol.PairComplete{
@@ -376,7 +412,7 @@ func validGrants(workspaces []protocol.Workspace, scopes []string) bool {
 	return true
 }
 
-func (c *connectorConn) execute(ctx context.Context, command protocol.Command) (result json.RawMessage, commandError *protocol.Error) {
+func (c *connectorConn) execute(ctx context.Context, command protocol.Command, onWritten ...func()) (result json.RawMessage, commandError *protocol.Error) {
 	if command.Method == protocol.MethodSessionList {
 		started := time.Now()
 		deviceHash := sha256.Sum256([]byte(c.deviceID))
@@ -413,6 +449,11 @@ func (c *connectorConn) execute(ctx context.Context, command protocol.Command) (
 	}()
 	if err := c.writeJSON(ctx, command); err != nil {
 		return nil, errorPtr(protocol.NewError(protocol.CodeDeviceOffline, "could not write command to Connector", true))
+	}
+	for _, notify := range onWritten {
+		if notify != nil {
+			notify()
+		}
 	}
 	select {
 	case answer := <-response:

@@ -15,16 +15,39 @@ import (
 // CreatePairingCode inserts a new one-time pairing code hash and returns its
 // stable administrative record ID for lifecycle tracking.
 func (s *Store) CreatePairingCode(ctx context.Context, code PairingCode) (int, error) {
-	builder := s.client.PairingCode.Create().
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin pairing code transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if code.OwnerUserID != "" {
+		active, err := lockUserForUpdate(ctx, tx, code.OwnerUserID, s.databaseDialect)
+		if err != nil {
+			return 0, err
+		}
+		if !active {
+			return 0, ErrUserDisabled
+		}
+	}
+	builder := tx.PairingCode.Create().
 		SetCodeHash(code.CodeHash).
 		SetCreatedAt(code.CreatedAt).
 		SetExpiresAt(code.ExpiresAt)
 	if code.DeviceID != "" {
 		builder.SetDeviceID(code.DeviceID)
 	}
+	if code.CreatedByUserID != "" {
+		builder.SetCreatedByUserID(code.CreatedByUserID)
+	}
+	if code.OwnerUserID != "" {
+		builder.SetOwnerUserID(code.OwnerUserID)
+	}
 	created, err := builder.Save(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("create pairing code: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit pairing code: %w", err)
 	}
 	return created.ID, nil
 }
@@ -32,11 +55,13 @@ func (s *Store) CreatePairingCode(ctx context.Context, code PairingCode) (int, e
 // PairingCodeRecord exposes pairing code metadata for administrative listing.
 // The plaintext code is never recoverable: only its hash is stored.
 type PairingCodeRecord struct {
-	ID        int
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	UsedAt    *time.Time
-	DeviceID  string
+	ID              int
+	CreatedByUserID string
+	OwnerUserID     string
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+	UsedAt          *time.Time
+	DeviceID        string
 }
 
 // PairingCodes lists the most recent pairing codes, newest first.
@@ -54,11 +79,13 @@ func (s *Store) PairingCodes(ctx context.Context, limit int) ([]PairingCodeRecor
 	result := make([]PairingCodeRecord, 0, len(records))
 	for _, record := range records {
 		result = append(result, PairingCodeRecord{
-			ID:        record.ID,
-			CreatedAt: record.CreatedAt,
-			ExpiresAt: record.ExpiresAt,
-			UsedAt:    record.UsedAt,
-			DeviceID:  record.DeviceID,
+			ID:              record.ID,
+			CreatedByUserID: record.CreatedByUserID,
+			OwnerUserID:     record.OwnerUserID,
+			CreatedAt:       record.CreatedAt,
+			ExpiresAt:       record.ExpiresAt,
+			UsedAt:          record.UsedAt,
+			DeviceID:        record.DeviceID,
 		})
 	}
 	return result, nil
@@ -89,6 +116,15 @@ func (s *Store) BeginPairing(ctx context.Context, codeHash string, record Device
 	if !now.Before(code.ExpiresAt) {
 		return ErrPairingCodeExpired
 	}
+	if code.OwnerUserID != "" {
+		activeOwner, err := lockUserForUpdate(ctx, tx, code.OwnerUserID, s.databaseDialect)
+		if err != nil {
+			return fmt.Errorf("validate pairing code owner: %w", err)
+		}
+		if !activeOwner {
+			return ErrPairingCodeInvalid
+		}
+	}
 	exists, err := tx.Device.Query().Where(device.IDEQ(record.Device.DeviceID)).Exist(ctx)
 	if err != nil {
 		return fmt.Errorf("check device identity: %w", err)
@@ -102,6 +138,7 @@ func (s *Store) BeginPairing(ctx context.Context, codeHash string, record Device
 		SetDeviceName(record.Device.DeviceName).
 		SetFingerprint(record.Device.Fingerprint).
 		SetConnectorVersion(record.Device.ConnectorVersion).
+		SetOwnerUserID(code.OwnerUserID).
 		SetStatus(record.Device.Status).
 		SetWorkspaces(toEntWorkspaces(record.Device.Workspaces)).
 		SetScopes(append([]string(nil), record.Device.Scopes...)).
@@ -151,6 +188,21 @@ func (s *Store) AuthorizePairing(ctx context.Context, deviceID, pairingTokenHash
 	}
 	if err != nil {
 		return DeviceRecord{}, fmt.Errorf("load device: %w", err)
+	}
+	if record.OwnerUserID != "" {
+		activeOwner, err := lockUserForUpdate(ctx, tx, record.OwnerUserID, s.databaseDialect)
+		if err != nil {
+			return DeviceRecord{}, fmt.Errorf("validate pairing owner: %w", err)
+		}
+		if !activeOwner {
+			return DeviceRecord{}, ErrPairingChallengeInvalid
+		}
+		// The owner lock serializes this authorization with disable/delete.
+		// Reload the device after acquiring it so status and challenge are current.
+		record, err = tx.Device.Query().Where(device.IDEQ(deviceID)).Only(ctx)
+		if err != nil {
+			return DeviceRecord{}, fmt.Errorf("reload device after owner lock: %w", err)
+		}
 	}
 	if record.Status != "waiting_desktop_authorization" {
 		return DeviceRecord{}, ErrPairingAlreadyCompleted
@@ -234,17 +286,29 @@ func (s *Store) AuthenticateDevice(ctx context.Context, tokenHash string, now ti
 	if matched == nil {
 		return DeviceRecord{}, ErrDeviceNotFound
 	}
-	if _, err := s.client.Device.Update().
-		Where(device.IDEQ(matched.ID)).
+	updated, err := s.client.Device.Update().
+		Where(
+			device.IDEQ(matched.ID),
+			device.DeviceTokenHash(tokenHash),
+			device.StatusNEQ("revoked"),
+			device.StatusNEQ("waiting_desktop_authorization"),
+		).
 		SetStatus("online").
 		SetUpdatedAt(now).
 		SetLastSeenAt(now).
-		Save(ctx); err != nil {
+		Save(ctx)
+	if err != nil {
 		return DeviceRecord{}, fmt.Errorf("mark device online: %w", err)
+	}
+	if updated == 0 {
+		return DeviceRecord{}, ErrDeviceNotFound
 	}
 	record, err := s.client.Device.Query().Where(device.IDEQ(matched.ID)).Only(ctx)
 	if err != nil {
 		return DeviceRecord{}, fmt.Errorf("reload authenticated device: %w", err)
+	}
+	if record.Status == "revoked" || record.DeviceTokenHash == "" || subtle.ConstantTimeCompare([]byte(record.DeviceTokenHash), []byte(tokenHash)) != 1 {
+		return DeviceRecord{}, ErrDeviceNotFound
 	}
 	return toDeviceRecord(record), nil
 }
@@ -276,6 +340,7 @@ func (s *Store) CreateDevice(ctx context.Context, record DeviceRecord) error {
 		SetDeviceName(record.Device.DeviceName).
 		SetFingerprint(record.Device.Fingerprint).
 		SetConnectorVersion(record.Device.ConnectorVersion).
+		SetOwnerUserID(record.Device.OwnerUserID).
 		SetStatus(record.Device.Status).
 		SetWorkspaces(toEntWorkspaces(record.Device.Workspaces)).
 		SetScopes(append([]string(nil), record.Device.Scopes...)).

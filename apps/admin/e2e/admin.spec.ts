@@ -42,6 +42,7 @@ interface ApprovalPolicyPatch {
 interface Scenario {
   pairingState: 'active' | 'waiting_desktop_authorization' | 'used' | 'expired';
   deviceLoads: number;
+  personalDeviceLoads: number;
   sessionLoads: number;
   settingsLoads: number;
   policies: MockPolicy[];
@@ -65,6 +66,7 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
   const scenario: Scenario = {
     pairingState: 'active',
     deviceLoads: 0,
+    personalDeviceLoads: 0,
     sessionLoads: 0,
     settingsLoads: 0,
     policies: [],
@@ -201,6 +203,26 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
         }],
       });
     }
+    if (path === '/v1/me/desktop-devices' && method === 'GET') {
+      scenario.personalDeviceLoads += 1;
+      return json({
+        devices: [{
+          deviceId: 'dev-member-e2e-1',
+          deviceName: 'Member MacBook',
+          fingerprint: 'AA:BB:CC:DD',
+          connectorVersion: '1.0.0',
+          status: 'online',
+          workspaces: [{ id: 'ws-1', name: 'dsh-connect', path: '/tmp/dsh-connect' }],
+          scopes: ['read'],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          hasToken: true,
+          ownerUserId: user.id,
+        }],
+      });
+    }
+    if (path === '/v1/me/pairing-codes' && method === 'GET') return json({ codes: [] });
+    if (path === '/v1/me/mobile-devices' && method === 'GET') return json({ devices: [] });
     if (path === '/v1/admin/mobile-devices') {
       return json({
         devices: [{
@@ -396,13 +418,26 @@ test('shows grouped navigation without changing routes or role visibility', asyn
   await auditorPage.close();
 });
 
-test('blocks member management routes before any global data request', async ({ page }) => {
+test('redirects member management routes to the personal workbench without global requests', async ({ page }) => {
   const member: MockUser = { ...owner, id: 'usr-member-e2e', displayName: 'E2E Member', role: 'member' };
   const scenario = await mockAdminApi(page, member);
   await page.goto('/devices');
-  await expect(page.getByText('当前账号没有全局管理权限', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/my\/devices$/);
+  await expect(page.getByRole('heading', { name: '我的设备' })).toBeVisible();
+  await expect(page.getByText('Member MacBook', { exact: true })).toBeVisible();
+  await expect(page.locator('.admin-sidebar-nav .ant-menu-item')).toHaveText(['我的设备', '登录设备']);
   await expect(page.getByRole('tab')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '添加桌面' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /添加设备/ })).toBeVisible();
+  await expect(page.getByText('当前账号没有全局管理权限', { exact: true })).toHaveCount(0);
+  expect(scenario.deviceLoads).toBe(0);
+  expect(scenario.personalDeviceLoads).toBeGreaterThanOrEqual(1);
+  expect(scenario.unexpectedRequests).toEqual([]);
+
+  await page.locator('.admin-sidebar-nav').getByText('登录设备', { exact: true }).click();
+  await expect(page).toHaveURL(/\/my\/mobile-devices$/);
+  await expect(page.getByRole('heading', { name: '登录设备' })).toBeVisible();
+  await expect(page.getByText(/不标记“当前设备”/)).toBeVisible();
   expect(scenario.deviceLoads).toBe(0);
   expect(scenario.unexpectedRequests).toEqual([]);
 });

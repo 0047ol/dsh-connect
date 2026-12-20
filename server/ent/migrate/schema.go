@@ -135,6 +135,7 @@ var (
 		{Name: "device_name", Type: field.TypeString},
 		{Name: "fingerprint", Type: field.TypeString},
 		{Name: "connector_version", Type: field.TypeString},
+		{Name: "owner_user_id", Type: field.TypeString, Nullable: true},
 		{Name: "status", Type: field.TypeString, Default: "waiting_desktop_authorization"},
 		{Name: "workspaces", Type: field.TypeJSON},
 		{Name: "scopes", Type: field.TypeJSON},
@@ -154,12 +155,17 @@ var (
 			{
 				Name:    "device_status",
 				Unique:  false,
+				Columns: []*schema.Column{DevicesColumns[5]},
+			},
+			{
+				Name:    "device_owner_user_id",
+				Unique:  false,
 				Columns: []*schema.Column{DevicesColumns[4]},
 			},
 			{
 				Name:    "device_device_token_hash",
 				Unique:  false,
-				Columns: []*schema.Column{DevicesColumns[7]},
+				Columns: []*schema.Column{DevicesColumns[8]},
 			},
 		},
 	}
@@ -221,7 +227,8 @@ var (
 	// IdempotencyRecordsColumns holds the columns for the "idempotency_records" table.
 	IdempotencyRecordsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
-		{Name: "request_id", Type: field.TypeString, Unique: true},
+		{Name: "request_id", Type: field.TypeString},
+		{Name: "actor_user_id", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "method", Type: field.TypeString},
 		{Name: "device_id", Type: field.TypeString},
 		{Name: "request_hash", Type: field.TypeString},
@@ -240,9 +247,14 @@ var (
 		PrimaryKey: []*schema.Column{IdempotencyRecordsColumns[0]},
 		Indexes: []*schema.Index{
 			{
+				Name:    "idempotencyrecord_actor_user_id_request_id",
+				Unique:  true,
+				Columns: []*schema.Column{IdempotencyRecordsColumns[2], IdempotencyRecordsColumns[1]},
+			},
+			{
 				Name:    "idempotencyrecord_device_id",
 				Unique:  false,
-				Columns: []*schema.Column{IdempotencyRecordsColumns[3]},
+				Columns: []*schema.Column{IdempotencyRecordsColumns[4]},
 			},
 		},
 	}
@@ -362,10 +374,39 @@ var (
 			},
 		},
 	}
+	// MobileWorkspacePreferencesColumns holds the columns for the "mobile_workspace_preferences" table.
+	MobileWorkspacePreferencesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "user_id", Type: field.TypeString},
+		{Name: "device_id", Type: field.TypeString},
+		{Name: "workspace_id", Type: field.TypeString},
+		{Name: "visible", Type: field.TypeBool, Default: true},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// MobileWorkspacePreferencesTable holds the schema information for the "mobile_workspace_preferences" table.
+	MobileWorkspacePreferencesTable = &schema.Table{
+		Name:       "mobile_workspace_preferences",
+		Columns:    MobileWorkspacePreferencesColumns,
+		PrimaryKey: []*schema.Column{MobileWorkspacePreferencesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mobileworkspacepreference_user_id_device_id_workspace_id",
+				Unique:  true,
+				Columns: []*schema.Column{MobileWorkspacePreferencesColumns[1], MobileWorkspacePreferencesColumns[2], MobileWorkspacePreferencesColumns[3]},
+			},
+			{
+				Name:    "mobileworkspacepreference_user_id_device_id",
+				Unique:  false,
+				Columns: []*schema.Column{MobileWorkspacePreferencesColumns[1], MobileWorkspacePreferencesColumns[2]},
+			},
+		},
+	}
 	// PairingCodesColumns holds the columns for the "pairing_codes" table.
 	PairingCodesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "code_hash", Type: field.TypeString, Unique: true},
+		{Name: "created_by_user_id", Type: field.TypeString, Nullable: true},
+		{Name: "owner_user_id", Type: field.TypeString, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "expires_at", Type: field.TypeTime},
 		{Name: "used_at", Type: field.TypeTime, Nullable: true},
@@ -379,6 +420,16 @@ var (
 		Indexes: []*schema.Index{
 			{
 				Name:    "pairingcode_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{PairingCodesColumns[5]},
+			},
+			{
+				Name:    "pairingcode_created_by_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{PairingCodesColumns[2]},
+			},
+			{
+				Name:    "pairingcode_owner_user_id",
 				Unique:  false,
 				Columns: []*schema.Column{PairingCodesColumns[3]},
 			},
@@ -473,6 +524,7 @@ var (
 		MobileAccessGrantsTable,
 		MobileDevicesTable,
 		MobilePairingCodesTable,
+		MobileWorkspacePreferencesTable,
 		PairingCodesTable,
 		SessionAttachmentsTable,
 		UsersTable,

@@ -23,13 +23,15 @@ export interface AdminUser {
 export interface Workspace {
   id: string;
   name: string;
-  path: string;
+  path?: string;
+  /** Whether this workspace is shown on phones belonging to the current user. */
+  mobileVisible?: boolean;
 }
 
 export interface Device {
   deviceId: string;
   deviceName: string;
-  fingerprint: string;
+  fingerprint?: string;
   connectorVersion: string;
   status: 'online' | 'offline' | 'waiting_desktop_authorization' | 'revoked' | string;
   workspaces: Workspace[];
@@ -37,7 +39,9 @@ export interface Device {
   createdAt: string;
   updatedAt: string;
   lastSeenAt?: string;
-  hasToken: boolean;
+  hasToken?: boolean;
+  ownerUserId?: string;
+  ownership?: 'owned' | 'shared';
 }
 
 export interface AccessPolicyAuditDetails {
@@ -555,5 +559,53 @@ export const adminApi = {
       `/v1/admin/mobile-devices/${encodeURIComponent(mobileDeviceId)}/revoke`,
       { method: 'POST' },
     );
+  },
+};
+
+/** Current-account APIs. Personal workbench pages must never fall back to adminApi. */
+export const meApi = {
+  async devices(signal?: AbortSignal): Promise<Device[]> {
+    const response = await request<{ devices: Device[] }>('/v1/me/desktop-devices', { signal });
+    return response.devices ?? [];
+  },
+
+  createPairingCode(): Promise<PairingCode> {
+    return request<PairingCode>('/v1/me/pairing-codes', { method: 'POST' });
+  },
+
+  async pairingCodes(signal?: AbortSignal): Promise<PairingCodeState[]> {
+    const response = await request<{ codes: PairingCodeState[] }>('/v1/me/pairing-codes', { signal });
+    return response.codes ?? [];
+  },
+
+  renameDevice(deviceId: string, deviceName: string): Promise<Device> {
+    return request<Device>(`/v1/me/desktop-devices/${encodeURIComponent(deviceId)}`, {
+      method: 'PATCH',
+      body: { deviceName },
+    });
+  },
+
+  revokeDevice(deviceId: string): Promise<{ status: 'revoked' }> {
+    return request<{ status: 'revoked' }>(`/v1/me/desktop-devices/${encodeURIComponent(deviceId)}/revoke`, {
+      method: 'POST',
+    });
+  },
+
+  updateWorkspaceMobileVisibility(deviceId: string, workspaceId: string, visible: boolean): Promise<unknown> {
+    return request<unknown>(
+      `/v1/me/desktop-devices/${encodeURIComponent(deviceId)}/workspaces/${encodeURIComponent(workspaceId)}/mobile-visibility`,
+      { method: 'PUT', body: { visible } },
+    );
+  },
+
+  async mobileDevices(signal?: AbortSignal): Promise<MobileDevice[]> {
+    const response = await request<{ devices: MobileDevice[] }>('/v1/me/mobile-devices', { signal });
+    return response.devices ?? [];
+  },
+
+  revokeMobileDevice(mobileDeviceId: string): Promise<{ status: string }> {
+    return request<{ status: string }>(`/v1/me/mobile-devices/${encodeURIComponent(mobileDeviceId)}/revoke`, {
+      method: 'POST',
+    });
   },
 };

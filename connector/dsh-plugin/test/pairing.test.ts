@@ -68,6 +68,7 @@ test('pairing requires explicit desktop authorization before a credential is sto
   const authorizing = pairing.authorize(grants);
   assert.equal(transport.sent[1]?.type, 'pair.authorize');
   assert.equal(transport.sent[1]?.pairingToken, 'pairing-secret');
+  assert.deepEqual(transport.sent[1]?.scopes, ['read', 'prompt', 'cancel']);
   transport.emit('message', {
     type: 'pair.complete',
     requestId: transport.sent[1]?.requestId,

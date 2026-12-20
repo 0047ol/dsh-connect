@@ -20,6 +20,7 @@ type Mutation struct {
 	device_name        *string
 	fingerprint        *string
 	connector_version  *string
+	owner_user_id      *string
 	status             *string
 	workspaces         *[]schema.Workspace
 	appendworkspaces   []schema.Workspace
@@ -104,6 +105,38 @@ func (m *Mutation) ConnectorVersion() (r string, exists bool) {
 // ResetConnectorVersion resets all changes to the "connector_version" field.
 func (m *Mutation) ResetConnectorVersion() {
 	m.connector_version = nil
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *Mutation) SetOwnerUserID(s string) {
+	m.owner_user_id = &s
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *Mutation) OwnerUserID() (r string, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearOwnerUserID clears the value of the "owner_user_id" field.
+func (m *Mutation) ClearOwnerUserID() {
+	m.owner_user_id = nil
+	m.clearedFields[FieldOwnerUserID] = struct{}{}
+}
+
+// OwnerUserIDCleared returns if the "owner_user_id" field was cleared in this mutation.
+func (m *Mutation) OwnerUserIDCleared() bool {
+	_, ok := m.clearedFields[FieldOwnerUserID]
+	return ok
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *Mutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+	delete(m.clearedFields, FieldOwnerUserID)
 }
 
 // SetStatus sets the "status" field.
@@ -393,7 +426,7 @@ func (m *Mutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *Mutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 13)
 	if m.device_name != nil {
 		fields = append(fields, FieldDeviceName)
 	}
@@ -402,6 +435,9 @@ func (m *Mutation) Fields() []string {
 	}
 	if m.connector_version != nil {
 		fields = append(fields, FieldConnectorVersion)
+	}
+	if m.owner_user_id != nil {
+		fields = append(fields, FieldOwnerUserID)
 	}
 	if m.status != nil {
 		fields = append(fields, FieldStatus)
@@ -444,6 +480,8 @@ func (m *Mutation) Field(name string) (ent.Value, bool) {
 		return m.Fingerprint()
 	case FieldConnectorVersion:
 		return m.ConnectorVersion()
+	case FieldOwnerUserID:
+		return m.OwnerUserID()
 	case FieldStatus:
 		return m.Status()
 	case FieldWorkspaces:
@@ -498,6 +536,13 @@ func (m *Mutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetConnectorVersion(v)
+		return nil
+	case FieldOwnerUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
 		return nil
 	case FieldStatus:
 		v, ok := value.(string)
@@ -592,6 +637,9 @@ func (m *Mutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *Mutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(FieldOwnerUserID) {
+		fields = append(fields, FieldOwnerUserID)
+	}
 	if m.FieldCleared(FieldDeviceTokenHash) {
 		fields = append(fields, FieldDeviceTokenHash)
 	}
@@ -618,6 +666,9 @@ func (m *Mutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *Mutation) ClearField(name string) error {
 	switch name {
+	case FieldOwnerUserID:
+		m.ClearOwnerUserID()
+		return nil
 	case FieldDeviceTokenHash:
 		m.ClearDeviceTokenHash()
 		return nil
@@ -646,6 +697,9 @@ func (m *Mutation) ResetField(name string) error {
 		return nil
 	case FieldConnectorVersion:
 		m.ResetConnectorVersion()
+		return nil
+	case FieldOwnerUserID:
+		m.ResetOwnerUserID()
 		return nil
 	case FieldStatus:
 		m.ResetStatus()

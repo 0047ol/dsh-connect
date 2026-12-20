@@ -337,7 +337,7 @@ func (s *Server) connectorInteractionAudience(ctx context.Context, deviceID stri
 		return protocol.InteractionAudienceResponse{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not load mobile login devices", true))
 	}
 	watching := false
-	accessByUser := make(map[string]policyAccess)
+	accessByUser := make(map[string][]mobileUserDesktopAccess)
 	activeUsers := make(map[string]bool)
 	for _, mobile := range mobileDevices {
 		if mobile.Device.Status != "active" {
@@ -356,16 +356,26 @@ func (s *Server) connectorInteractionAudience(ctx context.Context, deviceID stri
 		if !active {
 			continue
 		}
-		access, loaded := accessByUser[userID]
+		accessible, loaded := accessByUser[userID]
 		if !loaded {
-			access, err = s.policyAccessForUser(ctx, userID)
+			accessible, err = s.mobileUserDesktops(ctx, userID)
 			if err != nil {
 				return protocol.InteractionAudienceResponse{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not resolve user access policy", true))
 			}
-			accessByUser[userID] = access
+			accessByUser[userID] = accessible
 		}
-		if access.allows(deviceID, input.WorkspaceID, "approve") {
-			watching = true
+		for _, desktop := range accessible {
+			if desktop.device.DeviceID != deviceID {
+				continue
+			}
+			for _, workspace := range desktop.workspaces {
+				if workspace.summary.ID == input.WorkspaceID && hasScope(workspace.scopes, "approve") {
+					watching = true
+					break
+				}
+			}
+		}
+		if watching {
 			break
 		}
 	}

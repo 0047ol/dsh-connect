@@ -19,6 +19,8 @@ type IdempotencyRecord struct {
 	ID int `json:"id,omitempty"`
 	// Client-supplied idempotency key
 	RequestID string `json:"request_id,omitempty"`
+	// Mobile actor that owns this request; empty preserves legacy bootstrap/connector behavior
+	ActorUserID string `json:"actor_user_id,omitempty"`
 	// Method holds the value of the "method" field.
 	Method string `json:"method,omitempty"`
 	// DeviceID holds the value of the "device_id" field.
@@ -53,7 +55,7 @@ func (*IdempotencyRecord) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case idempotencyrecord.FieldID:
 			values[i] = new(sql.NullInt64)
-		case idempotencyrecord.FieldRequestID, idempotencyrecord.FieldMethod, idempotencyrecord.FieldDeviceID, idempotencyrecord.FieldRequestHash, idempotencyrecord.FieldErrorCode, idempotencyrecord.FieldErrorMessage:
+		case idempotencyrecord.FieldRequestID, idempotencyrecord.FieldActorUserID, idempotencyrecord.FieldMethod, idempotencyrecord.FieldDeviceID, idempotencyrecord.FieldRequestHash, idempotencyrecord.FieldErrorCode, idempotencyrecord.FieldErrorMessage:
 			values[i] = new(sql.NullString)
 		case idempotencyrecord.FieldCreatedAt, idempotencyrecord.FieldCompletedAt:
 			values[i] = new(sql.NullTime)
@@ -83,6 +85,12 @@ func (_m *IdempotencyRecord) assignValues(columns []string, values []any) error 
 				return fmt.Errorf("unexpected type %T for field request_id", values[i])
 			} else if value.Valid {
 				_m.RequestID = value.String
+			}
+		case idempotencyrecord.FieldActorUserID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field actor_user_id", values[i])
+			} else if value.Valid {
+				_m.ActorUserID = value.String
 			}
 		case idempotencyrecord.FieldMethod:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -182,6 +190,9 @@ func (_m *IdempotencyRecord) String() string {
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
 	builder.WriteString("request_id=")
 	builder.WriteString(_m.RequestID)
+	builder.WriteString(", ")
+	builder.WriteString("actor_user_id=")
+	builder.WriteString(_m.ActorUserID)
 	builder.WriteString(", ")
 	builder.WriteString("method=")
 	builder.WriteString(_m.Method)

@@ -263,6 +263,7 @@ export class PairingController extends EventEmitter {
     return {
       deviceId: this.#challenge.deviceId,
       fingerprint: this.#challenge.fingerprint,
+      ...(this.#challenge.ownerAccount === undefined ? {} : { ownerAccount: this.#challenge.ownerAccount }),
       expiresAt: this.#challenge.expiresAt,
     };
   }

@@ -5,6 +5,7 @@
 - `schemas/v1/`：JSON Schema 2020-12 版本化 DTO 与 P0 错误码。
 - `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
+- `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
 - `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
 - `schemas/v1/speech.schema.json`：DSH 原生 ASR/TTS 手机 REST DTO 与 Connector command params；音频只作为临时 unary 结果，不进入 Session 事件。
 
@@ -34,7 +35,7 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 
 - 转发前 Connector 通过 `interaction.audience`（桌面 Connector 的 request 信封）确认该工作区是否存在具备有效 `approve` 授权的活跃手机设备；v1 响应保持 `{watching:boolean, ttlMs?:number}`，其中 `watching` 表示授权可投递，**不要求手机最近几秒处于前台或轮询**。`ttlMs` 是 Server 当前审批有效期上限，Connector 预留 1 秒传输裕量；旧 Server 仍以最近轮询判定 `watching`，且未返回 `ttlMs` 时退回不超过 6 秒的旧窗口。无有效手机授权时直接走桌面原生链，不下发手机副本。
 - `interaction.request` 仍使用标准 `event` 信封与真实 `sessionId`；Server 只存内存待处理表，不落 DSH 文件，Connector 断连或 Server 重启即清空。
-- 用户访问策略与桌面设备授权都必须含 `approve`；Server 在决定时再次校验用户、设备、工作区与 scope。
+- 用户所有者/策略访问与桌面设备授权都必须含 `approve`，且该账号未隐藏此空间；`interaction.audience` 同样经过 ownership+visibility，Server 在决定时再次校验用户、设备、工作区与 scope。
 - 手机决定先由 Server 原子预留 `interactionId`，再转发到 Connector；桌面 Owner 本地决定直接抵达 Connector。两端使用 Connector 同一个 pending 原子结束：先到且合法的决定生效，另一端随后提交会被拒绝；Server 发往 Connector 失败时释放预留，不得伪造成功。两端列表可能短暂显示过时卡片，但过时点击不可能使工具调用执行第二次。
 - 审批只接受 `allow-once`/`reject`；提问答案必须匹配题目 id、选项集合与单选/多选约束。
 - 现行 Server 的审批 TTL（默认 600 秒、可设 30–86400 秒）决定共享卡的有效期，Connector 留出 1 秒传输裕量；`interaction.request.expiresAt` 为 Connector 的实际截止与移交时刻，Admin 缩短 TTL 会立即收紧 Server 侧已有卡片，提高 TTL 不延长已有卡片。`DSH_CONNECT_INTERACTION_GRACE_MS` 仅用于旧 Server 未提供 TTL 的兼容路径，不再限制现行 Server 的共享卡。截止未答、Connector 断线或桌面所有者主动转交原生卡时，Connector 先删除共享 pending 并下发 `interaction.resolved(desktop)`，然后调用原桌面审批链；断线下发可能失败，但 Server 断开该设备后会移除手机副本。
@@ -43,6 +44,8 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 ## Create / Prompt / Model Selection 幂等边界
 
 `session.create`、普通 `session.prompt`、`session.generated-expert.prompt`、`session.model.select` 与 `session.queue.update` 使用持久 `requestId` 幂等；旧 `session.expert.prompt` 的已存 requestId 也保留在共享幂等表，**新请求已停用**。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 返回 `idempotency_conflict`。相同并发或完成后的重放读取首次结果，不再次到达 Connector；旧 Expert 的已存 accepted/outcome_unknown 原样回放，unknown 不再恢复重发。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
+
+Mobile 持久幂等记录与进程内 flight 均以 `actorUserId + requestId` 为命名空间。发往 Connector/Host 的 wire requestId 使用 `mob_ + SHA-256(actorUserId + NUL + requestId)` 前 16 字节的 hex，避免 Connector 进程缓存和 DSH 跨用户共享结果；Server 在返回结果和持久化前把顶层 `requestId` 映射回客户端原值；`session.queue.list` 还按当前 actor 的持久 prompt 记录把队列项 wire ID 反映射为原始 ID，其他 actor 不会串号。不同用户可以独立使用同一 requestId，同用户同参数重试仍只执行一次。空 actor 仅保留 bootstrap/旧 Connector 行为；升级前没有 actor 的历史 Mobile 记录归属不明，Mobile 重用时返回 `idempotency_conflict`，必须先核对命令状态再决定是否使用新 requestId，既不跨用户重放也不盲目重发。
 
 在 Server 确认设备不在线、尚未向 Connector 提交时，创建、提示词和模型选择请求均返回 `device_offline`，并携带 `error.details.submitted=false`。该结果不写入持久幂等 Store，设备恢复后客户端必须沿用原 `requestId` 重试。命令已经写出后发生断线或 timeout 时结果不确定，Server 仍持久化首次结果，重试不会再次提交。移动端“创建并发送首条指令”依次调用 create、可选的模型选择与 prompt，并分别保留独立请求 ID；create 成功后的后续重试不得重新创建会话，模型已确认后的附件或 prompt 重试不得重复切换。模型未确认时不得继续附件或 prompt。
 
@@ -161,17 +164,20 @@ POST /v1/mobile/auth/login {email,password,deviceName,platform,appVersion}
 
 ## 手机访问授权 v1
 
-手机登录本身不产生桌面权限。有效权限只来自：
+手机登录本身不产生桌面权限。所有者派生访问与共享策略先取并集，再受桌面授权和本人显示偏好约束：
 
 ```text
-该用户所有 enabled 访问策略的并集
+(设备 ownerUserId=当前用户时的当前桌面授权
+ ∪ 该用户所有 enabled 访问策略的并集)
 ∩ 桌面 Connector 当前开放的 Workspaces
 ∩ 桌面 Connector 当前开放的 Scopes
+∩ 当前用户的 mobile workspace visibility（默认 true）
 ```
 
-同一用户的所有手机得到相同权限；无策略默认拒绝。主要接口为：
+同一用户的所有手机得到相同权限；无策略且非设备所有者默认拒绝。桌面收窄立即生效，扩大时所有者跟随桌面明确扩大，共享策略不自动扩大。主要接口为：
 
 ```text
+GET  /v1/mobile/devices            → 本人 owned 桌面安全摘要；不受 visibility 影响，含可见/总空间计数
 GET  /v1/mobile/access             → 用户有效桌面、工作区和动作
 GET  /v1/mobile/workspaces         → 用户有效工作区目录
 GET  /v1/mobile/sessions           → 仅有效 read 工作区内的会话
@@ -191,10 +197,28 @@ POST   /v1/mobile/sessions/{id}/cancel   → 需要 cancel scope
 约束：
 
 - 不再存在手机申请、桌面逐手机 allow/deny 或 `mobileDeviceId` grant。
-- 用户策略变更会关闭该用户所有手机的事件流；Connector 收窄桌面范围会关闭该桌面事件流。
+- 用户策略或 visibility 变更会关闭该用户相关手机事件流；Connector 收窄桌面范围会关闭该桌面事件流。隐藏空间不会取消已接受 Turn，也不会伪造审批决定。
 - 每次创建、历史、模型、prompt、cancel、审批和附件操作都由 Server 校验用户有效权限，再由 Connector 校验桌面授权及会话真实归属，双重 fail-closed；新建会话草稿模型目录没有 Session，只在 Connector 侧校验 workspace read grant。
 - 单个手机可访问策略内的多个桌面；会话列表按桌面聚合，离线桌面只产生 warning，不阻塞其他桌面。
 
-**边界：** `/v1/devices`、`/v1/sessions`、`/v1/events/ws` 等调试 API 仍只接受 bootstrap token。移动 Access Token 只能访问上述 `/v1/mobile/*` 接口，且受用户策略约束；移动端通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 增量（Connector 已归一化为 `start/delta/end`），HTTP transcript 仍作为断线恢复和最终消息的兜底。原生 App 使用 `Authorization` 头；浏览器不能在 WebSocket 握手中设置自定义头，因此该路径额外接受短时 `accessToken` 查询参数，生产必须使用 WSS 并避免记录完整 URL。
+**边界：** `/v1/devices`、`/v1/sessions`、`/v1/events/ws` 等调试 API 仍只接受 bootstrap token。移动 Access Token 只能访问上述 `/v1/mobile/*` 接口，且受所有者/策略授权与 visibility 约束；移动端通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 增量（Connector 已归一化为 `start/delta/end`），HTTP transcript 仍作为断线恢复和最终消息的兜底。原生 App 使用 `Authorization` 头；浏览器不能在 WebSocket 握手中设置自定义头，因此该路径额外接受短时 `accessToken` 查询参数，生产必须使用 WSS 并避免记录完整 URL。
+
+## Web 个人自助与空间显示 v1
+
+`/v1/me/*` 复用 Web Admin session 认证，任何 active 角色只能操作本人资源；Mobile token 不能调用，bootstrap token 不作为个人账号。接口为：
+
+```text
+GET/POST /v1/me/pairing-codes
+GET      /v1/me/desktop-devices
+PATCH    /v1/me/desktop-devices/{deviceId}                         # 仅 {deviceName}
+POST     /v1/me/desktop-devices/{deviceId}/revoke
+PUT      /v1/me/desktop-devices/{deviceId}/workspaces/{workspaceId}/mobile-visibility
+GET      /v1/me/mobile-devices
+POST     /v1/me/mobile-devices/{mobileDeviceId}/revoke
+```
+
+自助码的 `createdByUserId/ownerUserId` 都由 Server 从当前账号派生；消费事务将 code 的 owner 写入 Device，Connector 不能自报归属。Admin/bootstrap 旧码和历史设备保持未归属，原策略行为不变。自助列表不包含旧码或他人码；重命名/吊销仅 owner，Store 写操作带 owner/user 条件，非本人返回 404。
+
+visibility body 严格为 `{visible:boolean}`，按 `userId+deviceId+workspaceId` 独立持久化，默认 true，不写入 Device.workspaces JSON。共享用户在当前 owner/policy + Connector 权限有效时也可设置自己的偏好；显示 true 本身不产生权限。隐藏会统一过滤 access/workspaces/sessions/transcript/prompt/cancel/model/attachment/events/interaction，并影响 `interaction.audience`，但不影响其他账号或 DSH 本地会话。设备禁用/删除所属账号时，Server 吊销并断开其 owned desktops，删除账号同时清理 visibility 行。
 
 运行中发送沿用 `session.prompt(mode=queue)`。手机读取当前会话的 `session.queue.list`，将同一 itemId 的分页文本片段按 UTF-16 offset 拼接；Host 提供 `rpcId` 时，队列项还携带可选 `requestId`，供手机正向确认本次 prompt 确实仍在排队。查不到 requestId 不能单独证明立即执行，可能已经消费或旧服务未提供该字段。遇到队列游标冲突时重新读取第一页；冷会话 `queue:null` 表示尚无 live 快照，返回 `conflict` 提示先在桌面打开会话，而不是伪造空队列。删除和插话通过 `session.queue.update` 在 Host 上按 itemId 修改，要求 prompt 授权，requestId 重放返回首次结果；结果不确定时复用同一 itemId+action 的 requestId，明确冲突后可使用新 requestId。桌面已消费该项或已无法插话时返回 conflict。Server 不持久化队列正文。

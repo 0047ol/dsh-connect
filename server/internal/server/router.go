@@ -33,6 +33,11 @@ func NewRouter(server *Server) *Router {
 }
 
 func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string, params any, timeout time.Duration) (json.RawMessage, *protocol.Error) {
+	actorUserID := ""
+	if actor, ok := mobileFromContext(ctx); ok {
+		actorUserID = actor.User.ID
+	}
+	authorization, hasAuthorization := mobileAuthorizationFromContext(ctx)
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, errorPtr(protocol.NewError(protocol.CodeInvalidRequest, "command params are not JSON serializable", false))
@@ -52,7 +57,7 @@ func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string
 	}
 
 	r.mu.Lock()
-	record, found, lookupError := r.server.store.Idempotency(ctx, requestID)
+	record, found, lookupError := r.server.store.IdempotencyForActor(ctx, actorUserID, requestID)
 	if lookupError != nil {
 		r.mu.Unlock()
 		return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not read command idempotency state", true))
@@ -67,7 +72,24 @@ func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string
 		r.mu.Unlock()
 		return record.Result, record.Error
 	}
-	if existing, ok := r.flights[requestID]; ok {
+	if actorUserID != "" {
+		// Records written before actor isolation cannot prove which Mobile user
+		// submitted them. Never replay or blindly resubmit such an outcome.
+		_, legacyFound, legacyError := r.server.store.Idempotency(ctx, requestID)
+		if legacyError != nil {
+			r.mu.Unlock()
+			return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not read legacy command idempotency state", true))
+		}
+		if legacyFound {
+			r.mu.Unlock()
+			return nil, errorPtr(protocol.NewError(protocol.CodeIdempotencyConflict, "requestId predates actor isolation; verify command state before choosing a new requestId", false))
+		}
+	}
+	flightKey := requestID
+	if actorUserID != "" {
+		flightKey = actorUserID + "\x00" + requestID
+	}
+	if existing, ok := r.flights[flightKey]; ok {
 		r.mu.Unlock()
 		if existing.method != method || existing.deviceID != deviceID || existing.requestHash != requestHash {
 			return nil, errorPtr(protocol.NewError(protocol.CodeIdempotencyConflict, "requestId is in flight with different command input", false))
@@ -79,10 +101,10 @@ func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string
 		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "legacy expert prompt is retired", false))
 	}
 	current := &flight{method: method, deviceID: deviceID, requestHash: requestHash, done: make(chan struct{})}
-	r.flights[requestID] = current
+	r.flights[flightKey] = current
 	r.mu.Unlock()
 
-	go r.runIdempotent(current, method, deviceID, requestID, raw, requestHash, timeout)
+	go r.runIdempotent(current, flightKey, actorUserID, authorization, hasAuthorization, method, deviceID, requestID, raw, requestHash, timeout)
 	return waitForFlight(ctx, current)
 }
 
@@ -95,11 +117,16 @@ func waitForFlight(ctx context.Context, current *flight) (json.RawMessage, *prot
 	}
 }
 
-func (r *Router) runIdempotent(current *flight, method, deviceID, requestID string, raw json.RawMessage, requestHash string, timeout time.Duration) {
-	result, commandError := r.executeDirect(context.Background(), method, deviceID, requestID, raw, timeout)
+func (r *Router) runIdempotent(current *flight, flightKey, actorUserID string, authorization mobileAuthorization, hasAuthorization bool, method, deviceID, requestID string, raw json.RawMessage, requestHash string, timeout time.Duration) {
+	commandContext := context.Background()
+	if hasAuthorization {
+		commandContext = context.WithValue(commandContext, mobileAuthorizationContextKey{}, authorization)
+	}
+	result, commandError := r.executeDirectForActor(commandContext, actorUserID, method, deviceID, requestID, raw, timeout)
 	now := nowUTC()
 	record := store.IdempotencyRecord{
 		RequestID:   requestID,
+		ActorUserID: actorUserID,
 		Method:      method,
 		DeviceID:    deviceID,
 		RequestHash: requestHash,
@@ -119,8 +146,43 @@ func (r *Router) runIdempotent(current *flight, method, deviceID, requestID stri
 	}
 	current.result = result
 	current.err = commandError
-	delete(r.flights, requestID)
+	delete(r.flights, flightKey)
 	close(current.done)
+}
+
+// mobileWireRequestID gives each Mobile actor a stable Connector/Host namespace.
+// The raw client requestId remains the API/audit id, while the Connector cache
+// and DSH idempotency cannot share outcomes between different users.
+func mobileWireRequestID(actorUserID, requestID string) string {
+	if actorUserID == "" {
+		return requestID
+	}
+	sum := sha256.Sum256([]byte(actorUserID + "\x00" + requestID))
+	return "mob_" + hex.EncodeToString(sum[:16])
+}
+
+func restoreMobileRequestID(result json.RawMessage, actorUserID, requestID string) json.RawMessage {
+	if actorUserID == "" || len(result) == 0 {
+		return result
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(result, &fields); err != nil {
+		return result
+	}
+	raw, ok := fields["requestId"]
+	if !ok {
+		return result
+	}
+	var current string
+	if err := json.Unmarshal(raw, &current); err != nil || current != mobileWireRequestID(actorUserID, requestID) {
+		return result
+	}
+	fields["requestId"], _ = json.Marshal(requestID)
+	restored, err := json.Marshal(fields)
+	if err != nil {
+		return result
+	}
+	return restored
 }
 
 func hashRequest(method, deviceID string, params json.RawMessage) string {
@@ -142,6 +204,14 @@ func isUnsubmittedDeviceOffline(commandError *protocol.Error) bool {
 }
 
 func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID string, params json.RawMessage, timeout time.Duration) (json.RawMessage, *protocol.Error) {
+	actorUserID := ""
+	if actor, ok := mobileFromContext(ctx); ok {
+		actorUserID = actor.User.ID
+	}
+	return r.executeDirectForActor(ctx, actorUserID, method, deviceID, requestID, params, timeout)
+}
+
+func (r *Router) executeDirectForActor(ctx context.Context, actorUserID, method, deviceID, requestID string, params json.RawMessage, timeout time.Duration) (json.RawMessage, *protocol.Error) {
 	scope, ok := requiredScope(method)
 	if !ok {
 		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "unsupported command method", false))
@@ -152,6 +222,9 @@ func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID 
 	}
 	if err != nil {
 		return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not load device", true))
+	}
+	if device.Device.Status == "revoked" || device.Device.Status == "waiting_desktop_authorization" {
+		return nil, errorPtr(protocol.NewError(protocol.CodeForbidden, "device is not authorized", false))
 	}
 	if !contains(device.Device.Scopes, scope) {
 		return nil, errorPtr(protocol.NewError(protocol.CodeForbidden, "device grant lacks scope "+scope, false))
@@ -168,15 +241,51 @@ func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID 
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var onWritten func()
+	if actorUserID != "" && scope != "read" {
+		authorization, ok := mobileAuthorizationFromContext(ctx)
+		if !ok || authorization.userID != actorUserID || authorization.deviceID != deviceID || authorization.scope != scope {
+			return nil, errorPtr(protocol.NewError(protocol.CodeForbidden, "mobile command authorization is missing or inconsistent", false))
+		}
+		r.server.mobilePermissionMu.RLock()
+		released := false
+		defer func() {
+			if !released {
+				r.server.mobilePermissionMu.RUnlock()
+			}
+		}()
+		onWritten = func() {
+			r.server.mobilePermissionMu.RUnlock()
+			released = true
+		}
+		allowed, err := r.server.mobileUserAllows(ctx, actorUserID, deviceID, authorization.workspaceID, scope)
+		if err != nil {
+			return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not recheck mobile command authorization", true))
+		}
+		if !allowed {
+			return nil, errorPtr(protocol.NewError(protocol.CodeForbidden, "mobile permission changed before command submission", false))
+		}
+	}
 	response, commandError := connection.execute(ctx, protocol.Command{
 		V:         protocol.Version,
 		Type:      protocol.TypeCommand,
-		RequestID: requestID,
+		RequestID: mobileWireRequestID(actorUserID, requestID),
 		Method:    method,
 		Params:    params,
 		TimeoutMS: int((timeout + time.Millisecond - 1) / time.Millisecond),
-	})
-	return response, commandError
+	}, onWritten)
+	if commandError == nil && actorUserID != "" && scope == "read" {
+		if authorization, ok := mobileAuthorizationFromContext(ctx); ok {
+			allowed, err := r.server.mobileUserAllows(ctx, actorUserID, deviceID, authorization.workspaceID, scope)
+			if err != nil {
+				return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not recheck mobile read authorization", true))
+			}
+			if !allowed {
+				return nil, errorPtr(protocol.NewError(protocol.CodeForbidden, "mobile read permission changed before response", false))
+			}
+		}
+	}
+	return restoreMobileRequestID(response, actorUserID, requestID), commandError
 }
 
 // ExecuteSpeechCleanup is deliberately limited to cancellation of an operation
@@ -197,10 +306,15 @@ func (r *Router) ExecuteSpeechCleanup(ctx context.Context, method, deviceID, req
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.server.config.CommandTimeout)
 	defer cancel()
-	return connection.execute(ctx, protocol.Command{
-		V: protocol.Version, Type: protocol.TypeCommand, RequestID: requestID, Method: method, Params: raw,
+	actorUserID := ""
+	if actor, ok := mobileFromContext(ctx); ok {
+		actorUserID = actor.User.ID
+	}
+	response, commandError := connection.execute(ctx, protocol.Command{
+		V: protocol.Version, Type: protocol.TypeCommand, RequestID: mobileWireRequestID(actorUserID, requestID), Method: method, Params: raw,
 		TimeoutMS: int(r.server.config.CommandTimeout / time.Millisecond),
 	})
+	return restoreMobileRequestID(response, actorUserID, requestID), commandError
 }
 
 func isDurableIdempotentMethod(method string) bool {

@@ -10,19 +10,17 @@ import {
 } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
+import { ActionButton } from '@/components/action-button';
 import { StatusBadge } from '@/components/status-badge';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { formatRelative } from '@shared/lib/format';
+import { matchesMobileSessionFilter, type MobileNewSessionAction, type MobileSessionFilter } from '@shared/lib/mobile-home';
 import type { MobileAccessWarning, MobileSession } from '@shared/types/mobile';
 
 type StatusFilter = 'all' | 'running' | 'idle';
 
-export type WorkspaceFilter = {
-  deviceId: string;
-  workspaceId: string;
-  label: string;
-};
+export type WorkspaceFilter = MobileSessionFilter;
 
 export function SessionsTab({
   sessions,
@@ -31,6 +29,8 @@ export function SessionsTab({
   workspaceFilter,
   onClearFilter,
   onOpenSession,
+  newSessionAction,
+  onNewSession,
   refreshing,
   onRefresh,
   loading,
@@ -41,6 +41,8 @@ export function SessionsTab({
   workspaceFilter: WorkspaceFilter | null;
   onClearFilter: () => void;
   onOpenSession: (session: MobileSession) => void;
+  newSessionAction: MobileNewSessionAction;
+  onNewSession: () => void;
   refreshing: boolean;
   onRefresh: () => void;
   loading: boolean;
@@ -52,7 +54,7 @@ export function SessionsTab({
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return sessions.filter((session) => {
-      if (workspaceFilter && session.workspaceId !== workspaceFilter.workspaceId) return false;
+      if (!matchesMobileSessionFilter(session, workspaceFilter)) return false;
       if (filter !== 'all' && session.status !== filter) return false;
       if (!needle) return true;
       return (
@@ -83,25 +85,41 @@ export function SessionsTab({
               : `${sessions.length} 个会话${running > 0 ? ` · ${running} 个运行中` : ''}`}
           </Text>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="刷新会话"
-          onPress={onRefresh}
-          style={({ pressed }) => [
-            styles.refresh,
-            { borderColor: theme.border, backgroundColor: theme.surface },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.refreshText, { color: theme.accent }]}>刷新</Text>
-        </Pressable>
+        <View style={styles.headerActions}>
+          <ActionButton
+            label="新建会话"
+            disabled={!newSessionAction.enabled}
+            accessibilityHint={newSessionAction.disabledReason ?? '在在线且具备查看和发送权限的空间新建会话'}
+            onPress={onNewSession}
+            style={styles.newSession}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="刷新会话"
+            onPress={onRefresh}
+            style={({ pressed }) => [
+              styles.refresh,
+              { borderColor: theme.border, backgroundColor: theme.surface },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.refreshText, { color: theme.accent }]}>刷新</Text>
+          </Pressable>
+        </View>
       </View>
+      {!newSessionAction.enabled ? (
+        <Text style={[styles.disabledReason, { color: theme.textSecondary }]}>{newSessionAction.disabledReason}</Text>
+      ) : null}
 
       {workspaceCount === 0 ? (
         <EmptyState
-          title="账号暂无工作区权限"
-          description="当前账号访问策略没有可访问的桌面或工作区。请联系管理员配置后下拉刷新。"
-          secondary="桌面、工作区和操作权限由 Server 按用户账号统一下发。"
+          title="还没有可见空间"
+          description="在 Web 端接入自己的桌面，或恢复空间可见性后下拉刷新。"
+          secondary={newSessionAction.disabledReason ?? '选择空间即可发起第一个桌面任务。'}
+          actionLabel="新建会话"
+          actionDisabled={!newSessionAction.enabled}
+          actionHint={newSessionAction.disabledReason ?? undefined}
+          onAction={onNewSession}
         />
       ) : (
         <>
@@ -190,8 +208,17 @@ export function SessionsTab({
               <Text style={[styles.emptyCopy, { color: theme.textSecondary }]}>
                 {query || filter !== 'all' || workspaceFilter
                   ? '试试清除筛选条件。'
-                  : '桌面上的新会话会出现在这里。'}
+                  : '还没有会话。选择一个在线且具备查看和发送权限的空间，发起第一个桌面任务。'}
               </Text>
+              {sessions.length === 0 && !query && filter === 'all' && !workspaceFilter ? (
+                <ActionButton
+                  label="新建会话"
+                  disabled={!newSessionAction.enabled}
+                  accessibilityHint={newSessionAction.disabledReason ?? '在在线且具备查看和发送权限的空间新建会话'}
+                  onPress={onNewSession}
+                  style={styles.emptyAction}
+                />
+              ) : null}
             </View>
           ) : (
             <View style={styles.list}>
@@ -276,6 +303,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     marginTop: 4,
   },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  newSession: {
+    minHeight: 40,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  disabledReason: {
+    fontSize: Typography.secondary,
+    lineHeight: 20,
+  },
   refreshText: {
     fontSize: Typography.body,
     lineHeight: 20,
@@ -353,6 +395,10 @@ const styles = StyleSheet.create({
     fontSize: Typography.body,
     lineHeight: 21,
     textAlign: 'center',
+  },
+  emptyAction: {
+    alignSelf: 'stretch',
+    marginTop: 10,
   },
   list: {
     gap: 10,

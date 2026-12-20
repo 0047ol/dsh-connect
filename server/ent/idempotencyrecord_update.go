@@ -203,6 +203,9 @@ func (_u *IdempotencyRecordUpdate) sqlSave(ctx context.Context) (_node int, err 
 			}
 		}
 	}
+	if _u.mutation.ActorUserIDCleared() {
+		_spec.ClearField(idempotencyrecord.FieldActorUserID, field.TypeString)
+	}
 	if value, ok := _u.mutation.Method(); ok {
 		_spec.SetField(idempotencyrecord.FieldMethod, field.TypeString, value)
 	}
@@ -466,6 +469,9 @@ func (_u *IdempotencyRecordUpdateOne) sqlSave(ctx context.Context) (_node *Idemp
 				ps[i](selector)
 			}
 		}
+	}
+	if _u.mutation.ActorUserIDCleared() {
+		_spec.ClearField(idempotencyrecord.FieldActorUserID, field.TypeString)
 	}
 	if value, ok := _u.mutation.Method(); ok {
 		_spec.SetField(idempotencyrecord.FieldMethod, field.TypeString, value)

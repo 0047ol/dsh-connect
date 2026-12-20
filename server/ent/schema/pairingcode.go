@@ -21,6 +21,14 @@ func (PairingCode) Fields() []ent.Field {
 			NotEmpty().
 			Immutable().
 			Comment("SHA-256 hex of the plaintext pairing code"),
+		field.String("created_by_user_id").
+			Optional().
+			Immutable().
+			Comment("Web user that created a self-service code; empty for legacy admin/bootstrap codes"),
+		field.String("owner_user_id").
+			Optional().
+			Immutable().
+			Comment("User whose account will own the paired desktop; empty for legacy admin/bootstrap codes"),
 		field.Time("created_at").
 			Immutable().
 			Default(time.Now),
@@ -38,5 +46,7 @@ func (PairingCode) Fields() []ent.Field {
 func (PairingCode) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("expires_at"),
+		index.Fields("created_by_user_id"),
+		index.Fields("owner_user_id"),
 	}
 }

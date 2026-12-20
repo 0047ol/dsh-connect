@@ -17,6 +17,7 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
+	"github.com/deepseek/dsh-connect/server/ent/mobileworkspacepreference"
 	"github.com/deepseek/dsh-connect/server/ent/pairingcode"
 	"github.com/deepseek/dsh-connect/server/ent/schema"
 	"github.com/deepseek/dsh-connect/server/ent/sessionattachment"
@@ -148,15 +149,15 @@ func init() {
 	deviceFields := schema.Device{}.Fields()
 	_ = deviceFields
 	// deviceDescStatus is the schema descriptor for status field.
-	deviceDescStatus := deviceFields[4].Descriptor()
+	deviceDescStatus := deviceFields[5].Descriptor()
 	// device.DefaultStatus holds the default value on creation for the status field.
 	device.DefaultStatus = deviceDescStatus.Default.(string)
 	// deviceDescCreatedAt is the schema descriptor for created_at field.
-	deviceDescCreatedAt := deviceFields[10].Descriptor()
+	deviceDescCreatedAt := deviceFields[11].Descriptor()
 	// device.DefaultCreatedAt holds the default value on creation for the created_at field.
 	device.DefaultCreatedAt = deviceDescCreatedAt.Default.(func() time.Time)
 	// deviceDescUpdatedAt is the schema descriptor for updated_at field.
-	deviceDescUpdatedAt := deviceFields[11].Descriptor()
+	deviceDescUpdatedAt := deviceFields[12].Descriptor()
 	// device.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	device.DefaultUpdatedAt = deviceDescUpdatedAt.Default.(func() time.Time)
 	// device.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
@@ -225,12 +226,16 @@ func init() {
 	idempotencyrecordDescRequestID := idempotencyrecordFields[0].Descriptor()
 	// idempotencyrecord.RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
 	idempotencyrecord.RequestIDValidator = idempotencyrecordDescRequestID.Validators[0].(func(string) error)
+	// idempotencyrecordDescActorUserID is the schema descriptor for actor_user_id field.
+	idempotencyrecordDescActorUserID := idempotencyrecordFields[1].Descriptor()
+	// idempotencyrecord.DefaultActorUserID holds the default value on creation for the actor_user_id field.
+	idempotencyrecord.DefaultActorUserID = idempotencyrecordDescActorUserID.Default.(string)
 	// idempotencyrecordDescErrorRetryable is the schema descriptor for error_retryable field.
-	idempotencyrecordDescErrorRetryable := idempotencyrecordFields[7].Descriptor()
+	idempotencyrecordDescErrorRetryable := idempotencyrecordFields[8].Descriptor()
 	// idempotencyrecord.DefaultErrorRetryable holds the default value on creation for the error_retryable field.
 	idempotencyrecord.DefaultErrorRetryable = idempotencyrecordDescErrorRetryable.Default.(bool)
 	// idempotencyrecordDescCreatedAt is the schema descriptor for created_at field.
-	idempotencyrecordDescCreatedAt := idempotencyrecordFields[9].Descriptor()
+	idempotencyrecordDescCreatedAt := idempotencyrecordFields[10].Descriptor()
 	// idempotencyrecord.DefaultCreatedAt holds the default value on creation for the created_at field.
 	idempotencyrecord.DefaultCreatedAt = idempotencyrecordDescCreatedAt.Default.(func() time.Time)
 	mobileaccessgrantFields := schema.MobileAccessGrant{}.Fields()
@@ -295,6 +300,30 @@ func init() {
 	mobilepairingcodeDescCreatedAt := mobilepairingcodeFields[2].Descriptor()
 	// mobilepairingcode.DefaultCreatedAt holds the default value on creation for the created_at field.
 	mobilepairingcode.DefaultCreatedAt = mobilepairingcodeDescCreatedAt.Default.(func() time.Time)
+	mobileworkspacepreferenceFields := schema.MobileWorkspacePreference{}.Fields()
+	_ = mobileworkspacepreferenceFields
+	// mobileworkspacepreferenceDescUserID is the schema descriptor for user_id field.
+	mobileworkspacepreferenceDescUserID := mobileworkspacepreferenceFields[0].Descriptor()
+	// mobileworkspacepreference.UserIDValidator is a validator for the "user_id" field. It is called by the builders before save.
+	mobileworkspacepreference.UserIDValidator = mobileworkspacepreferenceDescUserID.Validators[0].(func(string) error)
+	// mobileworkspacepreferenceDescDeviceID is the schema descriptor for device_id field.
+	mobileworkspacepreferenceDescDeviceID := mobileworkspacepreferenceFields[1].Descriptor()
+	// mobileworkspacepreference.DeviceIDValidator is a validator for the "device_id" field. It is called by the builders before save.
+	mobileworkspacepreference.DeviceIDValidator = mobileworkspacepreferenceDescDeviceID.Validators[0].(func(string) error)
+	// mobileworkspacepreferenceDescWorkspaceID is the schema descriptor for workspace_id field.
+	mobileworkspacepreferenceDescWorkspaceID := mobileworkspacepreferenceFields[2].Descriptor()
+	// mobileworkspacepreference.WorkspaceIDValidator is a validator for the "workspace_id" field. It is called by the builders before save.
+	mobileworkspacepreference.WorkspaceIDValidator = mobileworkspacepreferenceDescWorkspaceID.Validators[0].(func(string) error)
+	// mobileworkspacepreferenceDescVisible is the schema descriptor for visible field.
+	mobileworkspacepreferenceDescVisible := mobileworkspacepreferenceFields[3].Descriptor()
+	// mobileworkspacepreference.DefaultVisible holds the default value on creation for the visible field.
+	mobileworkspacepreference.DefaultVisible = mobileworkspacepreferenceDescVisible.Default.(bool)
+	// mobileworkspacepreferenceDescUpdatedAt is the schema descriptor for updated_at field.
+	mobileworkspacepreferenceDescUpdatedAt := mobileworkspacepreferenceFields[4].Descriptor()
+	// mobileworkspacepreference.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	mobileworkspacepreference.DefaultUpdatedAt = mobileworkspacepreferenceDescUpdatedAt.Default.(func() time.Time)
+	// mobileworkspacepreference.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	mobileworkspacepreference.UpdateDefaultUpdatedAt = mobileworkspacepreferenceDescUpdatedAt.UpdateDefault.(func() time.Time)
 	pairingcodeFields := schema.PairingCode{}.Fields()
 	_ = pairingcodeFields
 	// pairingcodeDescCodeHash is the schema descriptor for code_hash field.
@@ -302,7 +331,7 @@ func init() {
 	// pairingcode.CodeHashValidator is a validator for the "code_hash" field. It is called by the builders before save.
 	pairingcode.CodeHashValidator = pairingcodeDescCodeHash.Validators[0].(func(string) error)
 	// pairingcodeDescCreatedAt is the schema descriptor for created_at field.
-	pairingcodeDescCreatedAt := pairingcodeFields[1].Descriptor()
+	pairingcodeDescCreatedAt := pairingcodeFields[3].Descriptor()
 	// pairingcode.DefaultCreatedAt holds the default value on creation for the created_at field.
 	pairingcode.DefaultCreatedAt = pairingcodeDescCreatedAt.Default.(func() time.Time)
 	sessionattachmentFields := schema.SessionAttachment{}.Fields()

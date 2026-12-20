@@ -33,10 +33,14 @@ type mobileUserDesktopAccess struct {
 	workspaces []mobileUserWorkspaceAccess
 }
 
-// mobileUserDesktops resolves the only mobile authorization source: enabled
-// user policies intersected with the workspaces and scopes currently exposed by
-// each Connector. Mobile device identity never adds or removes permissions.
+// mobileUserDesktops intersects owner/policy access with the workspaces and
+// scopes currently exposed by each Connector, then applies this account's
+// visibility preferences. Mobile device identity never adds permissions.
 func (s *Server) mobileUserDesktops(ctx context.Context, userID string) ([]mobileUserDesktopAccess, error) {
+	return s.mobileUserDesktopsWithVisibility(ctx, userID, true)
+}
+
+func (s *Server) mobileUserDesktopsWithVisibility(ctx context.Context, userID string, applyVisibility bool) ([]mobileUserDesktopAccess, error) {
 	access, err := s.policyAccessForUser(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -59,9 +63,19 @@ func (s *Server) mobileUserDesktops(ctx context.Context, userID string) ([]mobil
 			device:     device,
 			workspaces: make([]mobileUserWorkspaceAccess, 0, len(allowedWorkspaces)),
 		}
+		visibility := map[string]bool(nil)
+		if applyVisibility {
+			visibility, err = s.store.MobileWorkspaceVisibility(ctx, userID, device.DeviceID)
+			if err != nil {
+				return nil, err
+			}
+		}
 		for _, workspace := range mobileWorkspaceSummaries(device.Workspaces) {
 			allowedScopes, allowed := allowedWorkspaces[workspace.ID]
 			if !allowed {
+				continue
+			}
+			if visible, explicitlySet := visibility[workspace.ID]; explicitlySet && !visible {
 				continue
 			}
 			effectiveScopes := make([]string, 0, len(allowedScopes))
@@ -876,15 +890,24 @@ func (s *Server) handleMobileSessionCancel(w http.ResponseWriter, r *http.Reques
 // authorizeMobileSession verifies the user's effective policy for the desktop,
 // workspace and required scope. The Connector independently validates the
 // session's real workspace ownership and Router rechecks desktop grants.
-func (s *Server) authorizeMobileSession(r *http.Request, deviceID, workspaceID, sessionID, scope string) (mobileActor, *protocol.Error) {
-	actor, ok := mobileFromContext(r.Context())
-	if !ok {
-		return mobileActor{}, errorPtr(protocol.NewError(protocol.CodeUnauthorized, "mobile authentication required", false))
-	}
-	_ = sessionID
-	accessible, err := s.mobileUserDesktops(r.Context(), actor.User.ID)
+type mobileAuthorizationContextKey struct{}
+
+type mobileAuthorization struct {
+	userID      string
+	deviceID    string
+	workspaceID string
+	scope       string
+}
+
+func mobileAuthorizationFromContext(ctx context.Context) (mobileAuthorization, bool) {
+	authorization, ok := ctx.Value(mobileAuthorizationContextKey{}).(mobileAuthorization)
+	return authorization, ok
+}
+
+func (s *Server) mobileUserAllows(ctx context.Context, userID, deviceID, workspaceID, scope string) (bool, error) {
+	accessible, err := s.mobileUserDesktops(ctx, userID)
 	if err != nil {
-		return actor, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not resolve user desktop access", true))
+		return false, err
 	}
 	for _, desktop := range accessible {
 		if desktop.device.DeviceID != deviceID {
@@ -892,9 +915,27 @@ func (s *Server) authorizeMobileSession(r *http.Request, deviceID, workspaceID, 
 		}
 		for _, workspace := range desktop.workspaces {
 			if workspace.summary.ID == workspaceID && hasScope(workspace.scopes, scope) {
-				return actor, nil
+				return true, nil
 			}
 		}
+	}
+	return false, nil
+}
+
+func (s *Server) authorizeMobileSession(r *http.Request, deviceID, workspaceID, sessionID, scope string) (mobileActor, *protocol.Error) {
+	actor, ok := mobileFromContext(r.Context())
+	if !ok {
+		return mobileActor{}, errorPtr(protocol.NewError(protocol.CodeUnauthorized, "mobile authentication required", false))
+	}
+	_ = sessionID
+	allowed, err := s.mobileUserAllows(r.Context(), actor.User.ID, deviceID, workspaceID, scope)
+	if err != nil {
+		return actor, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not resolve user desktop access", true))
+	}
+	if allowed {
+		authorization := mobileAuthorization{userID: actor.User.ID, deviceID: deviceID, workspaceID: workspaceID, scope: scope}
+		*r = *r.WithContext(context.WithValue(r.Context(), mobileAuthorizationContextKey{}, authorization))
+		return actor, nil
 	}
 	return actor, errorPtr(protocol.NewError(protocol.CodeForbidden, "the user access policy does not include this desktop, workspace, and action", false))
 }

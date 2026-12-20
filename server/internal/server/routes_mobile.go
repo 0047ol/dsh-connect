@@ -17,6 +17,7 @@ func (s *Server) mobileRoutes(mux chi.Router) {
 			r.Use(s.mobileAuth)
 			routePOST(r, "/auth/logout", s.handleMobileLogout)
 			routeGET(r, "/me", s.handleMobileMe)
+			routeGET(r, "/devices", s.handleMobileDevices)
 			routeGET(r, "/access", s.handleMobileAccessOverview)
 			routeGET(r, "/workspaces", s.handleMobileWorkspaces)
 			routeGET(r, "/workspaces/{workspaceId}/model", s.handleMobileWorkspaceModel)

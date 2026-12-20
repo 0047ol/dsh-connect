@@ -126,7 +126,7 @@ func TestMobileFeedbackListPutDeleteWithoutPersistentFeedbackCopy(t *testing.T) 
 		"requestId": "feedback-put-1", "rating": "negative", "category": "instruction-following",
 		"note": item["note"], "ifVersion": nil,
 	}
-	done = serveFeedbackMutation(fixture.connector.connection, protocol.MethodSessionFeedbackPut, "feedback-put-1", map[string]any{
+	done = serveFeedbackMutation(fixture.connector.connection, protocol.MethodSessionFeedbackPut, mobileWireRequestID(fixture.phone.User.ID, "feedback-put-1"), map[string]any{
 		"sessionId": "sess-1", "workspaceId": "ws-1", "messageId": "assistant-1", "rating": "negative",
 		"category": "instruction-following", "note": item["note"], "ifVersion": nil,
 	}, item)
@@ -142,7 +142,7 @@ func TestMobileFeedbackListPutDeleteWithoutPersistentFeedbackCopy(t *testing.T) 
 	}
 
 	deleteBody := map[string]any{"requestId": "feedback-delete-1", "ifVersion": "version-1"}
-	done = serveFeedbackMutation(fixture.connector.connection, protocol.MethodSessionFeedbackDelete, "feedback-delete-1", map[string]any{
+	done = serveFeedbackMutation(fixture.connector.connection, protocol.MethodSessionFeedbackDelete, mobileWireRequestID(fixture.phone.User.ID, "feedback-delete-1"), map[string]any{
 		"sessionId": "sess-1", "workspaceId": "ws-1", "messageId": "assistant-1", "ifVersion": "version-1",
 	}, map[string]any{"absent": true})
 	status, body = testRequest(t, http.MethodDelete, mobileFeedbackURL(fixture, http.MethodDelete), fixture.phone.AccessToken, deleteBody)

@@ -55,9 +55,10 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 
 ## HTTP 路由分组
 
-主 Server 使用 `net/http` Handler + Chi v5，对外仍保持原有 `/v1/*` URL、方法、DTO 与 WebSocket 协议。`internal/server/routes.go` 负责组装，`routes_admin.go`、`routes_mobile.go`、`routes_connector.go`、`routes_bootstrap.go` 分别集中注册 Web 管理端、手机端、桌面 Connector 和 bootstrap-only 调试入口；业务处理器不直接注册路由。
+主 Server 使用 `net/http` Handler + Chi v5，对外仍保持原有 `/v1/*` URL、方法、DTO 与 WebSocket 协议。`internal/server/routes.go` 负责组装，`routes_admin.go`、`routes_personal.go`、`routes_mobile.go`、`routes_connector.go`、`routes_bootstrap.go` 分别集中注册 Web 管理端、个人自助端、手机端、桌面 Connector 和 bootstrap-only 调试入口；业务处理器不直接注册路由。
 
 - Admin 按已登录、owner/admin/auditor 可读、owner/admin 可管理、owner-only 分组复用鉴权与角色中间件；手机设备管理虽操作手机记录，仍归 Admin 权限组。
+- Personal `/v1/me` 复用 Web Admin 登录会话，但只返回当前账号资源；Member 可自助配对和管理本人桌面/手机，Mobile Token 与 bootstrap token 不能执行个人写操作。
 - Mobile 的登录/刷新是公开凭据交换；普通 REST 共用 header-only Mobile Access Token 鉴权，只有浏览器事件 WebSocket 握手额外允许短时 `accessToken` 查询参数。
 - Connector 组不能统一套设备 Token 中间件：未配对桌面必须能打开 `/v1/connector/ws`；附件上传和暂存上传下载在处理器内同时校验设备凭据、记录归属与字节约束。
 - Bootstrap 调试组只接受 bootstrap token，与 Admin 登录会话、Mobile 和 Connector 凭据保持隔离。外层 CORS 与 Admin SPA 包装边界不变。
@@ -69,6 +70,7 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 - Docker 使用 `sqlite:///data/sqlite/dsh-connect.db` 时必须持久化 `/data/sqlite`；附件字节仍单独持久化 `/data/attachments`。
 - 运行中备份使用 SQLite Online Backup API 或 `VACUUM INTO`，不要直接复制可能尚未包含 WAL 内容的主 DB 文件。停止 Server 后备份则应包含仍然存在的 `-wal` 文件。
 - ent 的 SQLite 迁移可能通过临时表完成列修改，因此 schema 升级测试必须覆盖旧版本数据库，不能只验证全新建库。
+- 幂等 actor 隔离升级会将旧 `request_id` 全局唯一索引替换为 `(actor_user_id, request_id)` 复合唯一索引。迁移只允许删除过时索引，不删除数据行；旧空 actor Mobile 记录重用 requestId 时失败关闭。
 - 当前不提供 PostgreSQL ↔ SQLite 自动数据迁移、双写或同步；切换已有部署需要单独的导出/导入与回滚验证。
 
 ## 管理后台 API
@@ -117,12 +119,28 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 - 最后一位 **active** Owner 不能被降级、禁用或删除（返回 `conflict`）。Store 在事务内锁定 active Owner 集合并完成检查与写入，避免并发请求同时移除不同 Owner；删除用户及其依赖清理也在同一事务内完成。
 - Admin 只能维护非 Owner 账号；Owner 的显示名、角色、状态和密码只能由 Owner 修改，防止通过重置 Owner 密码提权。
 - Member 不能通过概览或设备列表读取全局账号、审计、工作区路径或设备指纹。
-- 手机有效权限为“用户所有启用策略按工作区求并集 ∩ 桌面当前工作区/scopes”。无策略默认拒绝，mobileDeviceId 不影响权限；策略或桌面授权收窄会关闭相关移动事件流并要求重新鉴权。
+- 手机有效权限为“（设备所有者派生范围 ∪ 用户所有启用策略）∩ 桌面当前工作区/scopes ∩ 当前用户空间 visibility”。其他用户无策略默认拒绝，mobileDeviceId 不影响权限；策略、桌面授权或 visibility 收窄会关闭相关移动事件流并要求重新鉴权。
 - 策略更新和删除使用 revision 乐观锁；策略创建、更新、删除审计的 `details` 记录 before/after 策略内容，不包含密码、Token 或会话正文。
 - 登录失败对“邮箱不存在”和“密码错误”返回同一响应，且都会写审计，便于发现暴力破解。
 - 已吊销设备不会被断线回调改写回 `offline`（`revoked` 是终态）。
 - 配对码属于授权动作，只有 owner/admin 能生成；列表只暴露 `active/used/expired` 状态，明文码不可回读。
 - `/v1/pairing/desktop-codes` 与 `/v1/admin/pairing-codes` 共用同一实现，因此两者行为一致。
+
+### 个人自助 API
+
+`/v1/me` 使用 `/v1/admin/auth/login` 签发的 Web 会话，所有资源按当前用户过滤，非本人资源返回 404：
+
+| 方法 | 路径 | 行为 |
+|---|---|---|
+| GET/POST | `/v1/me/pairing-codes` | 查询本人创建的记录；签发 creator/owner 均为本人的一次性桌面码 |
+| GET | `/v1/me/desktop-devices` | 本人桌面与有效共享空间；共享投影不含路径、指纹和凭据状态，`mobileVisible` 默认 true |
+| PATCH | `/v1/me/desktop-devices/{id}` | 仅修改本人设备名称 |
+| POST | `/v1/me/desktop-devices/{id}/revoke` | 吊销本人 Connector 凭据并断连，不删除 DSH 会话 |
+| PUT | `/v1/me/desktop-devices/{id}/workspaces/{workspaceId}/mobile-visibility` | 严格 `{visible:boolean}`，设置当前账号的移动空间展示 |
+| GET | `/v1/me/mobile-devices` | 本人手机登录设备 |
+| POST | `/v1/me/mobile-devices/{id}/revoke` | 吊销本人指定手机的全部移动凭据 |
+
+个人配对码在消费事务中把 owner 写入 Device，Connector 不能自报归属；所有者必须仍为 active，`pair.challenge.ownerAccount` 向桌面展示目标账号供核对。旧 Admin/bootstrap 配对码保持未归属。设备有效用户范围为“所有者派生范围 ∪ enabled AccessPolicy”，再与 Connector 当前 spaces/scopes 和当前用户 visibility 求交集。visibility 不是授权来源，隐藏后列表、直接 session API、附件、事件和 interaction audience 都失败关闭；写命令在 WSS 提交前复核并与 visibility 更新通过读写锁串行化，Connector-backed 读取在响应前再次鉴权。共享用户有独立偏好和 display-safe Web 恢复入口，恢复不扩大原权限。
 
 ## P0 会话 API（不变）
 
@@ -142,7 +160,7 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 
 Connector 配对链路会向 stderr 输出 `connector connected`、`pair.start received/waiting_desktop_authorization`、`pair.authorize received/completed` 及错误码日志。日志只包含 requestId、deviceId、数量与错误等白名单字段，不记录配对码、token/hash、Authorization、原始帧或工作区路径。配对数据库操作受 `CommandTimeout`（默认 15 秒）约束，内部错误返回 `internal_error`，不会误报为配对码无效。
 
-`session.create`、普通 `session.prompt`、`session.model.select` 及历史 `session.expert.prompt` 的 `requestId` 都在同一持久幂等表中。旧专家新请求已退役：Router 先匹配历史同 ID 的 method/device/params，确定结果原样回放（含曾 accepted），旧 `outcome_unknown` 原样保留、不重新下发；异参冲突；同 ID 在途请求等待既有 flight；**仅新请求**返回 `method_not_supported`。其他方法按既有持久幂等语义并发去重，同一 requestId 不得混用不同命令，模型选择的 sessionId/workspaceId/provider/model/reasoningEffort 进入哈希。
+`session.create`、普通 `session.prompt`、`session.model.select` 及历史 `session.expert.prompt` 的 `requestId` 都在同一持久幂等表中。Mobile 记录和进程内 flight 按 `actorUserId + requestId` 隔离，Connector/Host 使用 `mob_ + SHA-256(actorUserId + NUL + requestId)` 前 16 字节 hex 的 wire ID，Server 返回前映射回原始 requestId；不同用户不会互相重放或冲突，queue.list 也会按持久记录反映射本人请求。历史空 actor Mobile 记录无法证明归属时返回冲突，不重放也不盲目重发；bootstrap/Connector 旧命名空间保持兼容。旧专家新请求已退役：Router 先匹配历史同 ID 的 method/device/params，确定结果原样回放（含曾 accepted），旧 `outcome_unknown` 原样保留、不重新下发；异参冲突；同 ID 在途请求等待既有 flight；**仅新请求**返回 `method_not_supported`。其他方法按既有持久幂等语义并发去重，同一 actor 的 requestId 不得混用不同命令，模型选择的 sessionId/workspaceId/provider/model/reasoningEffort 进入哈希。
 
 旧 `session.expert.prompt` 不再从持久 `outcome_unknown` 执行恢复写入；原未知结果保留以供只读核对，不得用新 requestId 重发。普通 prompt 和其他命令的幂等/错误语义保持原状。
 
@@ -159,6 +177,7 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | POST | `/v1/mobile/auth/logout` | 使用手机 Access Token 吊销当前登录设备 |
 | GET | `/v1/mobile/me` | 返回当前登录设备与所属用户 |
 | GET | `/v1/mobile/access` | 返回用户策略与 Connector 当前授权交集后的桌面、工作区和动作 |
+| GET | `/v1/mobile/devices` | 返回本人 owned 桌面安全摘要与可见/总空间数；全隐藏仍保留，不含路径、指纹或凭据 |
 | GET | `/v1/mobile/workspaces` | 用户有效工作区目录 |
 | GET | `/v1/mobile/sessions` | 聚合授权桌面会话；离线桌面返回 warning |
 | POST | `/v1/mobile/sessions` | 创建会话，需 `prompt`，沿用独立 requestId 幂等 |
@@ -185,7 +204,7 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 - 密码只用于当次登录，不持久化；Access/Refresh Token 明文只返回一次，数据库只保存 SHA-256 hash。
 - 未知邮箱和错误密码统一返回 `unauthorized`；限流键只包含来源 IP 与规范化邮箱，不包含密码。
 - 手机被禁用、吊销或 refresh 已过期时，`/v1/mobile/me` 与 refresh 都失败关闭。
-- 登录不代表获得桌面权限。有效权限仅为用户所有 enabled 策略的并集与桌面当前 Workspaces/Scopes 的交集，同一用户所有手机结果相同。
+- 登录不代表获得桌面权限。有效权限来自所有者派生范围与 enabled 策略的并集，再与桌面当前 Workspaces/Scopes 及本人 visibility 求交集，同一用户所有手机结果相同。
 - 不再存在手机配对码、逐手机访问申请或 `mobile.access.list` / `mobile.access.decide` RPC。
 - `pair.updateGrants` 仍允许桌面 Connector 显式更新自己的 workspace/scope；Server 校验动作词汇并写审计，移动权限随交集立即收窄。
 - 会话列表、create、transcript、模型、prompt、cancel、interactions 和附件每次都校验用户有效权限；Connector 再校验桌面授权、会话真实归属或审批答案，形成双重 fail-closed。
@@ -224,9 +243,10 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 
 | 表 | 用途 |
 |---|---|
-| `pairing_codes` | 一次性配对码 hash 与消费状态 |
-| `devices` | 设备身份、授权工作区/scope、令牌 hash、在线状态 |
-| `idempotency_records` | `session.create` / `session.prompt` / `session.model.select` 持久幂等结果 |
+| `pairing_codes` | 一次性配对码 hash、可选 creator/owner 与消费状态 |
+| `devices` | 设备身份、可选 ownerUserId、授权工作区/scope、令牌 hash、在线状态 |
+| `idempotency_records` | `session.create` / `session.prompt` / `session.model.select` 持久幂等结果，按 actorUserId+requestId 唯一 |
+| `mobile_workspace_preferences` | 用户×设备×空间的移动展示设置；独立存储，不被 Connector grant 更新覆盖 |
 | `audit_entries` | 只追加审计，按 `occurred_at`/`device_id`/`action` 建索引；可选 details 保存策略 before/after |
 | `access_policies` | 用户关联、启用状态、桌面×工作区×scope 规则与 revision |
 | `approval_policies` | 单例远程审批开关、TTL 与 revision |

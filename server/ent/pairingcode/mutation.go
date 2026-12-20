@@ -14,15 +14,17 @@ import (
 
 // Mutation represents an operation that mutates the PairingCode nodes in the graph.
 type Mutation struct {
-	op            ent.Op
-	typ           string
-	code_hash     *string
-	created_at    *time.Time
-	expires_at    *time.Time
-	used_at       *time.Time
-	device_id     *string
-	clearedFields map[string]struct{}
-	predicates    []predicate.PairingCode
+	op                 ent.Op
+	typ                string
+	code_hash          *string
+	created_by_user_id *string
+	owner_user_id      *string
+	created_at         *time.Time
+	expires_at         *time.Time
+	used_at            *time.Time
+	device_id          *string
+	clearedFields      map[string]struct{}
+	predicates         []predicate.PairingCode
 }
 
 // NewMutation creates a new Mutation for the PairingCode entity.
@@ -56,6 +58,70 @@ func (m *Mutation) CodeHash() (r string, exists bool) {
 // ResetCodeHash resets all changes to the "code_hash" field.
 func (m *Mutation) ResetCodeHash() {
 	m.code_hash = nil
+}
+
+// SetCreatedByUserID sets the "created_by_user_id" field.
+func (m *Mutation) SetCreatedByUserID(s string) {
+	m.created_by_user_id = &s
+}
+
+// CreatedByUserID returns the value of the "created_by_user_id" field in the mutation.
+func (m *Mutation) CreatedByUserID() (r string, exists bool) {
+	v := m.created_by_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCreatedByUserID clears the value of the "created_by_user_id" field.
+func (m *Mutation) ClearCreatedByUserID() {
+	m.created_by_user_id = nil
+	m.clearedFields[FieldCreatedByUserID] = struct{}{}
+}
+
+// CreatedByUserIDCleared returns if the "created_by_user_id" field was cleared in this mutation.
+func (m *Mutation) CreatedByUserIDCleared() bool {
+	_, ok := m.clearedFields[FieldCreatedByUserID]
+	return ok
+}
+
+// ResetCreatedByUserID resets all changes to the "created_by_user_id" field.
+func (m *Mutation) ResetCreatedByUserID() {
+	m.created_by_user_id = nil
+	delete(m.clearedFields, FieldCreatedByUserID)
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *Mutation) SetOwnerUserID(s string) {
+	m.owner_user_id = &s
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *Mutation) OwnerUserID() (r string, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearOwnerUserID clears the value of the "owner_user_id" field.
+func (m *Mutation) ClearOwnerUserID() {
+	m.owner_user_id = nil
+	m.clearedFields[FieldOwnerUserID] = struct{}{}
+}
+
+// OwnerUserIDCleared returns if the "owner_user_id" field was cleared in this mutation.
+func (m *Mutation) OwnerUserIDCleared() bool {
+	_, ok := m.clearedFields[FieldOwnerUserID]
+	return ok
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *Mutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+	delete(m.clearedFields, FieldOwnerUserID)
 }
 
 // SetCreatedAt sets the "created_at" field.
@@ -194,9 +260,15 @@ func (m *Mutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *Mutation) Fields() []string {
-	fields := make([]string, 0, 5)
+	fields := make([]string, 0, 7)
 	if m.code_hash != nil {
 		fields = append(fields, FieldCodeHash)
+	}
+	if m.created_by_user_id != nil {
+		fields = append(fields, FieldCreatedByUserID)
+	}
+	if m.owner_user_id != nil {
+		fields = append(fields, FieldOwnerUserID)
 	}
 	if m.created_at != nil {
 		fields = append(fields, FieldCreatedAt)
@@ -220,6 +292,10 @@ func (m *Mutation) Field(name string) (ent.Value, bool) {
 	switch name {
 	case FieldCodeHash:
 		return m.CodeHash()
+	case FieldCreatedByUserID:
+		return m.CreatedByUserID()
+	case FieldOwnerUserID:
+		return m.OwnerUserID()
 	case FieldCreatedAt:
 		return m.CreatedAt()
 	case FieldExpiresAt:
@@ -250,6 +326,20 @@ func (m *Mutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetCodeHash(v)
+		return nil
+	case FieldCreatedByUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedByUserID(v)
+		return nil
+	case FieldOwnerUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
 		return nil
 	case FieldCreatedAt:
 		v, ok := value.(time.Time)
@@ -309,6 +399,12 @@ func (m *Mutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *Mutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(FieldCreatedByUserID) {
+		fields = append(fields, FieldCreatedByUserID)
+	}
+	if m.FieldCleared(FieldOwnerUserID) {
+		fields = append(fields, FieldOwnerUserID)
+	}
 	if m.FieldCleared(FieldUsedAt) {
 		fields = append(fields, FieldUsedAt)
 	}
@@ -329,6 +425,12 @@ func (m *Mutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *Mutation) ClearField(name string) error {
 	switch name {
+	case FieldCreatedByUserID:
+		m.ClearCreatedByUserID()
+		return nil
+	case FieldOwnerUserID:
+		m.ClearOwnerUserID()
+		return nil
 	case FieldUsedAt:
 		m.ClearUsedAt()
 		return nil
@@ -345,6 +447,12 @@ func (m *Mutation) ResetField(name string) error {
 	switch name {
 	case FieldCodeHash:
 		m.ResetCodeHash()
+		return nil
+	case FieldCreatedByUserID:
+		m.ResetCreatedByUserID()
+		return nil
+	case FieldOwnerUserID:
+		m.ResetOwnerUserID()
 		return nil
 	case FieldCreatedAt:
 		m.ResetCreatedAt()

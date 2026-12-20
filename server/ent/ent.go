@@ -24,6 +24,7 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
+	"github.com/deepseek/dsh-connect/server/ent/mobileworkspacepreference"
 	"github.com/deepseek/dsh-connect/server/ent/pairingcode"
 	"github.com/deepseek/dsh-connect/server/ent/sessionattachment"
 	"github.com/deepseek/dsh-connect/server/ent/user"
@@ -87,21 +88,22 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			accesspolicy.Table:      accesspolicy.ValidColumn,
-			adminsession.Table:      adminsession.ValidColumn,
-			approvalpolicy.Table:    approvalpolicy.ValidColumn,
-			attachmentblob.Table:    attachmentblob.ValidColumn,
-			auditentry.Table:        auditentry.ValidColumn,
-			device.Table:            device.ValidColumn,
-			expert.Table:            expert.ValidColumn,
-			expertrelease.Table:     expertrelease.ValidColumn,
-			idempotencyrecord.Table: idempotencyrecord.ValidColumn,
-			mobileaccessgrant.Table: mobileaccessgrant.ValidColumn,
-			mobiledevice.Table:      mobiledevice.ValidColumn,
-			mobilepairingcode.Table: mobilepairingcode.ValidColumn,
-			pairingcode.Table:       pairingcode.ValidColumn,
-			sessionattachment.Table: sessionattachment.ValidColumn,
-			user.Table:              user.ValidColumn,
+			accesspolicy.Table:              accesspolicy.ValidColumn,
+			adminsession.Table:              adminsession.ValidColumn,
+			approvalpolicy.Table:            approvalpolicy.ValidColumn,
+			attachmentblob.Table:            attachmentblob.ValidColumn,
+			auditentry.Table:                auditentry.ValidColumn,
+			device.Table:                    device.ValidColumn,
+			expert.Table:                    expert.ValidColumn,
+			expertrelease.Table:             expertrelease.ValidColumn,
+			idempotencyrecord.Table:         idempotencyrecord.ValidColumn,
+			mobileaccessgrant.Table:         mobileaccessgrant.ValidColumn,
+			mobiledevice.Table:              mobiledevice.ValidColumn,
+			mobilepairingcode.Table:         mobilepairingcode.ValidColumn,
+			mobileworkspacepreference.Table: mobileworkspacepreference.ValidColumn,
+			pairingcode.Table:               pairingcode.ValidColumn,
+			sessionattachment.Table:         sessionattachment.ValidColumn,
+			user.Table:                      user.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

@@ -46,6 +46,13 @@ func (s *Store) RegisterMobileDevice(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	active, err := lockUserForUpdate(ctx, tx, device.Device.UserID, s.databaseDialect)
+	if err != nil {
+		return MobileDeviceRecord{}, User{}, err
+	}
+	if !active {
+		return MobileDeviceRecord{}, User{}, ErrUserDisabled
+	}
 	userRecord, err := tx.User.Query().Where(user.IDEQ(device.Device.UserID)).Only(ctx)
 	if ent.IsNotFound(err) {
 		return MobileDeviceRecord{}, User{}, ErrUserNotFound

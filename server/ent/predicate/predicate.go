@@ -42,6 +42,9 @@ type MobileDevice func(*sql.Selector)
 // MobilePairingCode is the predicate function for mobilepairingcode builders.
 type MobilePairingCode func(*sql.Selector)
 
+// MobileWorkspacePreference is the predicate function for mobileworkspacepreference builders.
+type MobileWorkspacePreference func(*sql.Selector)
+
 // PairingCode is the predicate function for pairingcode builders.
 type PairingCode func(*sql.Selector)
 

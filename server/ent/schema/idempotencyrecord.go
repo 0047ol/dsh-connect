@@ -17,10 +17,14 @@ type IdempotencyRecord struct {
 func (IdempotencyRecord) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("request_id").
-			Unique().
 			NotEmpty().
 			Immutable().
 			Comment("Client-supplied idempotency key"),
+		field.String("actor_user_id").
+			Optional().
+			Default("").
+			Immutable().
+			Comment("Mobile actor that owns this request; empty preserves legacy bootstrap/connector behavior"),
 		field.String("method"),
 		field.String("device_id"),
 		field.String("request_hash").
@@ -47,6 +51,7 @@ func (IdempotencyRecord) Fields() []ent.Field {
 
 func (IdempotencyRecord) Indexes() []ent.Index {
 	return []ent.Index{
+		index.Fields("actor_user_id", "request_id").Unique(),
 		index.Fields("device_id"),
 	}
 }

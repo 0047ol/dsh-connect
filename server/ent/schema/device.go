@@ -24,6 +24,10 @@ func (Device) Fields() []ent.Field {
 		field.String("device_name"),
 		field.String("fingerprint"),
 		field.String("connector_version"),
+		field.String("owner_user_id").
+			Optional().
+			Immutable().
+			Comment("User that owns this desktop; empty for legacy unowned devices"),
 		field.String("status").
 			Default("waiting_desktop_authorization").
 			Comment("waiting_desktop_authorization | online | offline | revoked"),
@@ -57,6 +61,7 @@ func (Device) Fields() []ent.Field {
 func (Device) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("status"),
+		index.Fields("owner_user_id"),
 		index.Fields("device_token_hash"),
 	}
 }

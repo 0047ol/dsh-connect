@@ -13,6 +13,8 @@
 - `components/generated-expert-picker.tsx`：按消息选择本机专家的共享入口、已选 chip 与弹层；仅依赖 React / React Native，主题与安全区由壳注入。
 - 旧 Expert 选择器与专用 prompt 发送已从双端实际页面及 API 调用下线；旧数据与历史会话不删除。旧 Expert 投影仍按授权范围只读查询。未接入页面的旧组件源码暂保留，不是可用入口。
 - `lib/format.ts`：时间、权限等展示格式化。
+- `lib/mobile-home.ts`：合并 owned/access 桌面、区分我的/共享、按设备与工作区筛选会话，以及解析在线 `read + prompt` 新建会话目标。
+- `lib/mobile-overview-and-sessions.ts`：以 `Promise.allSettled` 独立发布 owned、access 和会话结果，单个请求失败不丢弃其他成功数据。
 - `lib/pcm-stream.ts`：PCM 流式分片与 WAV 包装。
 - `lib/dsh-asr-upload.ts`：DSH 原生 ASR 的 16 KiB 顺序分片、有界待上传内存、取消与稳定 finish requestId；不包含平台或凭据实现。
 - `lib/speech-segments.ts`：播报文本分段。

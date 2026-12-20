@@ -10,9 +10,12 @@ import (
 	"entgo.io/ent/dialect"
 	"github.com/deepseek/dsh-connect/server/ent"
 	"github.com/deepseek/dsh-connect/server/ent/adminsession"
+	"github.com/deepseek/dsh-connect/server/ent/device"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
+	"github.com/deepseek/dsh-connect/server/ent/mobileworkspacepreference"
+	"github.com/deepseek/dsh-connect/server/ent/pairingcode"
 	"github.com/deepseek/dsh-connect/server/ent/user"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -217,6 +220,9 @@ func (s *Store) updateUser(ctx context.Context, userID string, update UserUpdate
 			return User{}, err
 		}
 	}
+	if _, err := lockUserForUpdate(ctx, tx, userID, s.databaseDialect); err != nil {
+		return User{}, err
+	}
 	target, err := tx.User.Query().Where(user.IDEQ(userID)).Only(ctx)
 	if ent.IsNotFound(err) {
 		return User{}, ErrUserNotFound
@@ -254,6 +260,11 @@ func (s *Store) updateUser(ctx context.Context, userID string, update UserUpdate
 	if affected == 0 {
 		return User{}, ErrUserNotFound
 	}
+	if update.Status != nil && *update.Status == UserStatusDisabled {
+		if err := revokeUserPersonalResources(ctx, tx, userID, time.Now().UTC()); err != nil {
+			return User{}, err
+		}
+	}
 	updated, err := tx.User.Query().Where(user.IDEQ(userID)).Only(ctx)
 	if err != nil {
 		return User{}, fmt.Errorf("reload updated user: %w", err)
@@ -270,6 +281,24 @@ func removesActiveOwner(target *ent.User, update UserUpdate) bool {
 	}
 	return (update.Role != nil && *update.Role != RoleOwner) ||
 		(update.Status != nil && *update.Status != UserStatusActive)
+}
+
+// lockUserForUpdate serializes pairing and account lifecycle changes on
+// PostgreSQL. SQLite uses one connection, so its transaction already serializes
+// the same writes. The boolean reports whether the user still exists and is active.
+func lockUserForUpdate(ctx context.Context, tx *ent.Tx, userID, databaseDialect string) (bool, error) {
+	query := tx.User.Query().Where(user.IDEQ(userID))
+	if databaseDialect == dialect.Postgres {
+		query = query.ForUpdate()
+	}
+	record, err := query.Only(ctx)
+	if ent.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock user for update: %w", err)
+	}
+	return record.Status == user.StatusActive, nil
 }
 
 // lockActiveOwners serializes owner removal on PostgreSQL. SQLite does not
@@ -303,6 +332,9 @@ func (s *Store) DeleteUser(ctx context.Context, userID string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := lockUserForUpdate(ctx, tx, userID, s.databaseDialect); err != nil {
+		return err
+	}
 	target, err := tx.User.Query().Where(user.IDEQ(userID)).Only(ctx)
 	if ent.IsNotFound(err) {
 		return ErrUserNotFound
@@ -334,6 +366,14 @@ func (s *Store) DeleteUser(ctx context.Context, userID string) error {
 		Exec(ctx); err != nil {
 		return fmt.Errorf("delete user mobile pairing codes: %w", err)
 	}
+	if _, err := tx.MobileWorkspacePreference.Delete().
+		Where(mobileworkspacepreference.UserIDEQ(userID)).
+		Exec(ctx); err != nil {
+		return fmt.Errorf("delete user mobile workspace preferences: %w", err)
+	}
+	if err := revokeUserPersonalResources(ctx, tx, userID, time.Now().UTC()); err != nil {
+		return err
+	}
 	affected, err := tx.User.Delete().Where(user.IDEQ(userID)).Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
@@ -343,6 +383,50 @@ func (s *Store) DeleteUser(ctx context.Context, userID string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit user delete: %w", err)
+	}
+	return nil
+}
+
+// revokeUserPersonalResources removes every credential path that could create
+// or use a personal desktop after an account is disabled or deleted. Desktop
+// rows remain revoked for audit; no DSH Session Log or session content is touched.
+func revokeUserPersonalResources(ctx context.Context, tx *ent.Tx, userID string, now time.Time) error {
+	if _, err := tx.Device.Update().
+		Where(device.OwnerUserIDEQ(userID)).
+		SetDeviceTokenHash("").
+		SetPairingTokenHash("").
+		ClearPairingExpiresAt().
+		SetStatus("revoked").
+		SetUpdatedAt(now).
+		Save(ctx); err != nil {
+		return fmt.Errorf("revoke user owned devices: %w", err)
+	}
+	if _, err := tx.PairingCode.Delete().
+		Where(pairingcode.Or(
+			pairingcode.CreatedByUserIDEQ(userID),
+			pairingcode.OwnerUserIDEQ(userID),
+		)).
+		Exec(ctx); err != nil {
+		return fmt.Errorf("delete user desktop pairing codes: %w", err)
+	}
+	if _, err := tx.AdminSession.Delete().
+		Where(adminsession.UserIDEQ(userID)).
+		Exec(ctx); err != nil {
+		return fmt.Errorf("revoke user web sessions: %w", err)
+	}
+	if _, err := tx.MobileDevice.Update().
+		Where(mobiledevice.UserIDEQ(userID)).
+		SetStatus(mobiledevice.StatusRevoked).
+		SetAccessTokenHash("").
+		SetRefreshTokenHash("").
+		SetPreviousRefreshTokenHash("").
+		ClearAccessExpiresAt().
+		ClearRefreshExpiresAt().
+		ClearPreviousRefreshExpiresAt().
+		SetRevokedAt(now).
+		SetUpdatedAt(now).
+		Save(ctx); err != nil {
+		return fmt.Errorf("revoke user mobile devices: %w", err)
 	}
 	return nil
 }
@@ -361,7 +445,19 @@ type AdminSession struct {
 func (s *Store) CreateAdminSession(ctx context.Context, token, sessionID, userID string, ttl time.Duration, sourceIP, userAgent string) (string, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	expiresAt := now.Add(ttl)
-	if _, err := s.client.AdminSession.Create().
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return "", fmt.Errorf("begin admin session transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	active, err := lockUserForUpdate(ctx, tx, userID, s.databaseDialect)
+	if err != nil {
+		return "", err
+	}
+	if !active {
+		return "", ErrUserDisabled
+	}
+	if _, err := tx.AdminSession.Create().
 		SetID(sessionID).
 		SetTokenHash(HashToken(token)).
 		SetUserID(userID).
@@ -372,12 +468,15 @@ func (s *Store) CreateAdminSession(ctx context.Context, token, sessionID, userID
 		Save(ctx); err != nil {
 		return "", fmt.Errorf("create admin session: %w", err)
 	}
-	if _, err := s.client.User.Update().
+	if _, err := tx.User.Update().
 		Where(user.IDEQ(userID)).
 		SetLastLoginAt(now).
 		SetUpdatedAt(now).
 		Save(ctx); err != nil {
 		return "", fmt.Errorf("record last login: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit admin session: %w", err)
 	}
 	return token, nil
 }

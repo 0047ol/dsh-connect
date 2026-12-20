@@ -25,6 +25,7 @@
         "requestId": {"type": "string"},
         "deviceId": {"type": "string"},
         "fingerprint": {"type": "string"},
+        "ownerAccount": {"type": "string", "maxLength": 512, "description": "Server-derived display name and email for a personal pairing code; empty for legacy admin/bootstrap codes."},
         "pairingToken": {"type": "string", "description": "Returned once; only its SHA-256 hash is persisted."},
         "expiresAt": {"type": "string", "format": "date-time"}
       },

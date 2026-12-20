@@ -14,8 +14,17 @@ import (
 
 // Idempotency loads a durable command outcome by request id.
 func (s *Store) Idempotency(ctx context.Context, requestID string) (IdempotencyRecord, bool, error) {
+	return s.IdempotencyForActor(ctx, "", requestID)
+}
+
+// IdempotencyForActor loads a durable command outcome in one actor namespace.
+// The empty actor is the legacy bootstrap/connector namespace.
+func (s *Store) IdempotencyForActor(ctx context.Context, actorUserID, requestID string) (IdempotencyRecord, bool, error) {
 	record, err := s.client.IdempotencyRecord.Query().
-		Where(idempotencyrecord.RequestID(requestID)).
+		Where(
+			idempotencyrecord.ActorUserIDEQ(actorUserID),
+			idempotencyrecord.RequestID(requestID),
+		).
 		Only(ctx)
 	if ent.IsNotFound(err) {
 		return IdempotencyRecord{}, false, nil
@@ -31,6 +40,7 @@ func (s *Store) Idempotency(ctx context.Context, requestID string) (IdempotencyR
 func (s *Store) CompleteIdempotency(ctx context.Context, record IdempotencyRecord) error {
 	builder := s.client.IdempotencyRecord.Create().
 		SetRequestID(record.RequestID).
+		SetActorUserID(record.ActorUserID).
 		SetMethod(record.Method).
 		SetDeviceID(record.DeviceID).
 		SetRequestHash(record.RequestHash).
@@ -55,6 +65,32 @@ func (s *Store) CompleteIdempotency(ctx context.Context, record IdempotencyRecor
 		return fmt.Errorf("persist idempotency record: %w", err)
 	}
 	return nil
+}
+
+// PromptRequestIDsForActor returns client request ids that can appear in a
+// desktop queue projection for this actor/device. The Server uses them to map
+// actor-namespaced wire ids back to the original mobile ids after a restart.
+func (s *Store) PromptRequestIDsForActor(ctx context.Context, actorUserID, deviceID string) ([]string, error) {
+	records, err := s.client.IdempotencyRecord.Query().
+		Where(
+			idempotencyrecord.ActorUserIDEQ(actorUserID),
+			idempotencyrecord.DeviceIDEQ(deviceID),
+			idempotencyrecord.MethodIn(
+				protocol.MethodSessionPrompt,
+				protocol.MethodSessionGeneratedExpertPrompt,
+				protocol.MethodSessionExpertPrompt,
+			),
+		).
+		Select(idempotencyrecord.FieldRequestID).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list actor prompt request ids: %w", err)
+	}
+	result := make([]string, 0, len(records))
+	for _, record := range records {
+		result = append(result, record.RequestID)
+	}
+	return result, nil
 }
 
 // AppendAudit stores one append-only audit entry.

@@ -19,6 +19,10 @@ type PairingCode struct {
 	ID int `json:"id,omitempty"`
 	// SHA-256 hex of the plaintext pairing code
 	CodeHash string `json:"code_hash,omitempty"`
+	// Web user that created a self-service code; empty for legacy admin/bootstrap codes
+	CreatedByUserID string `json:"created_by_user_id,omitempty"`
+	// User whose account will own the paired desktop; empty for legacy admin/bootstrap codes
+	OwnerUserID string `json:"owner_user_id,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// ExpiresAt holds the value of the "expires_at" field.
@@ -37,7 +41,7 @@ func (*PairingCode) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case pairingcode.FieldID:
 			values[i] = new(sql.NullInt64)
-		case pairingcode.FieldCodeHash, pairingcode.FieldDeviceID:
+		case pairingcode.FieldCodeHash, pairingcode.FieldCreatedByUserID, pairingcode.FieldOwnerUserID, pairingcode.FieldDeviceID:
 			values[i] = new(sql.NullString)
 		case pairingcode.FieldCreatedAt, pairingcode.FieldExpiresAt, pairingcode.FieldUsedAt:
 			values[i] = new(sql.NullTime)
@@ -67,6 +71,18 @@ func (_m *PairingCode) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field code_hash", values[i])
 			} else if value.Valid {
 				_m.CodeHash = value.String
+			}
+		case pairingcode.FieldCreatedByUserID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field created_by_user_id", values[i])
+			} else if value.Valid {
+				_m.CreatedByUserID = value.String
+			}
+		case pairingcode.FieldOwnerUserID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field owner_user_id", values[i])
+			} else if value.Valid {
+				_m.OwnerUserID = value.String
 			}
 		case pairingcode.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -131,6 +147,12 @@ func (_m *PairingCode) String() string {
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
 	builder.WriteString("code_hash=")
 	builder.WriteString(_m.CodeHash)
+	builder.WriteString(", ")
+	builder.WriteString("created_by_user_id=")
+	builder.WriteString(_m.CreatedByUserID)
+	builder.WriteString(", ")
+	builder.WriteString("owner_user_id=")
+	builder.WriteString(_m.OwnerUserID)
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

@@ -9,6 +9,8 @@ export function EmptyState({
   description,
   actionLabel,
   onAction,
+  actionDisabled = false,
+  actionHint,
   secondary,
   plain = false,
 }: {
@@ -16,6 +18,8 @@ export function EmptyState({
   description: string;
   actionLabel?: string;
   onAction?: () => void;
+  actionDisabled?: boolean;
+  actionHint?: string;
   secondary?: string;
   plain?: boolean;
 }) {
@@ -29,7 +33,7 @@ export function EmptyState({
       <Text style={[styles.description, { color: theme.textSecondary }, plain && styles.plainDescription]}>{description}</Text>
       {actionLabel && onAction ? (
         <View style={styles.action}>
-          <ActionButton label={actionLabel} onPress={onAction} />
+          <ActionButton label={actionLabel} onPress={onAction} disabled={actionDisabled} accessibilityHint={actionHint} />
         </View>
       ) : null}
       {secondary ? (

@@ -790,9 +790,13 @@ window.__ModuleLoader__.load({
         loadFailed: '无法读取 Connector 状态，请检查插件 RPC 后重试。',
         changeServerConfirm: '更换 Server 将断开当前连接、清除本机设备凭据，并要求重新配对授权。是否继续？',
         cancel: '取消', back: '返回', retry: '重新连接', disconnect: '断开连接', rePair: '重新配对',
-        challengeTitle: '核对设备并选择授权范围', challengeCopy: '当前尚未配对完成。请核对指纹并选择工作区；点击“确认授权并上线”后才会完成配对，此前 Server 不能读取任何会话。',
+        challengeTitle: '核对设备并选择授权范围', challengeCopy: '当前尚未配对完成。请核对指纹，逐个选择工作区并确认控制级别；点击“确认授权并上线”后才会完成配对，此前 Server 不能读取任何会话。',
         workspace: '工作区授权', scopes: '允许的动作', read: '查看会话', prompt: '发送指令', approve: '远程审批', cancelRun: '取消 Turn', speech: '语音转写与朗读（使用本机 DSH 凭据计费）',
-        connected: '已连接', offline: '已离线', fingerprint: '设备指纹', deviceId: '设备 ID', version: 'Connector 版本',
+        workspaceConfirmation: '不会默认选择任何工作区，请只勾选需要开放的项。',
+        controlLevel: '控制级别', pairingControl: '查看并推进', pairingControlCopy: '可查看会话、发送指令并取消正在运行的 Turn。',
+        pairingReadOnly: '仅查看', pairingReadOnlyCopy: '只能查看会话，不能发送指令或取消 Turn。',
+        additionalPermissions: '附加权限', pairingApprove: '允许远程审批', pairingApproveCopy: '允许已配对手机处理工具审批和用户提问；默认关闭。',
+        connected: '已连接', offline: '已离线', fingerprint: '设备指纹', ownerAccount: '授权账号', deviceId: '设备 ID', version: 'Connector 版本',
         listDiagnosticTitle: '最近会话列表诊断', listDiagnosticEmpty: '尚无列表请求。',
         listReceived: '已收到', listHostStarted: '正在读取 Host 列表', listHostPending: 'Host 超时仍未结束',
         listHostFinished: 'Host 已结束', listResponseConstructed: '已构造响应', listElapsed: 'Host 耗时 {ms} 毫秒', listTimedOut: '曾触发超时',
@@ -873,9 +877,13 @@ window.__ModuleLoader__.load({
         loadFailed: 'Connector status could not be loaded. Check the plugin RPC and retry.',
         changeServerConfirm: 'Changing the Server will disconnect this desktop, remove its local device credential, and require pairing and authorization again. Continue?',
         cancel: 'Cancel', back: 'Back', retry: 'Reconnect', disconnect: 'Disconnect', rePair: 'Pair again',
-        challengeTitle: 'Verify this device and choose grants', challengeCopy: 'Pairing is not complete yet. Verify the fingerprint and choose workspaces; it completes only after you select Authorize and go online. The Server cannot read sessions before then.',
+        challengeTitle: 'Verify this device and choose grants', challengeCopy: 'Pairing is not complete yet. Verify the fingerprint, select workspaces individually, and confirm a control level; it completes only after you select Authorize and go online. The Server cannot read sessions before then.',
         workspace: 'Workspace grants', scopes: 'Allowed actions', read: 'Read sessions', prompt: 'Send prompts', approve: 'Remote approvals', cancelRun: 'Cancel turns', speech: 'Speech transcription and read-aloud (billed to this desktop’s DSH credentials)',
-        connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', deviceId: 'Device ID', version: 'Connector version',
+        workspaceConfirmation: 'No workspace is selected by default. Choose only the workspaces you want to expose.',
+        controlLevel: 'Control level', pairingControl: 'View and control', pairingControlCopy: 'View sessions, send prompts, and cancel running turns.',
+        pairingReadOnly: 'View only', pairingReadOnlyCopy: 'View sessions without sending prompts or cancelling turns.',
+        additionalPermissions: 'Additional permissions', pairingApprove: 'Allow remote approvals', pairingApproveCopy: 'Allow paired mobile devices to handle tool approvals and user questions; off by default.',
+        connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', ownerAccount: 'Owner account', deviceId: 'Device ID', version: 'Connector version',
         listDiagnosticTitle: 'Recent session-list diagnostics', listDiagnosticEmpty: 'No list request yet.',
         listReceived: 'Received', listHostStarted: 'Reading Host list', listHostPending: 'Host still pending after timeout',
         listHostFinished: 'Host finished', listResponseConstructed: 'Response constructed', listElapsed: 'Host time {ms} ms', listTimedOut: 'Timed out earlier',
@@ -966,6 +974,7 @@ window.__ModuleLoader__.load({
       .dsc-value{font-family:"SFMono-Regular",Consolas,monospace;font-size:11px;text-align:right;overflow-wrap:anywhere}.dsc-section{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--dsw-alias-label-secondary);margin:20px 0 9px}
       .dsc-check{display:flex;gap:10px;align-items:flex-start;padding:11px 0;border-bottom:1px solid var(--dsw-alias-border-l1);cursor:pointer}.dsc-check:last-child{border-bottom:0}.dsc-check input{margin-top:3px;accent-color:var(--dsc-brand)}
       .dsc-check-title{font-weight:620}.dsc-check-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-scopes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.dsc-scopes .dsc-check{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:10px}
+      .dsc-copy.dsc-pairing-hint{margin:-2px 0 10px}.dsc-pairing-levels{grid-template-columns:repeat(2,minmax(0,1fr))}.dsc-pairing-levels .dsc-check.dsc-on{border-color:var(--dsc-brand);background:var(--dsc-brand-soft)}
       .dsc-grant-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0 9px}.dsc-grant-section-head .dsc-section{display:flex;align-items:center;gap:8px;margin:0}
       .dsc-grant-count{display:inline-flex;align-items:center;min-height:21px;padding:2px 7px;border-radius:7px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:10px;font-weight:700;letter-spacing:0;text-transform:none}
       .dsc-select-all{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:4px 8px;border-radius:8px;color:var(--dsc-brand);font-size:11px;font-weight:650;cursor:pointer}.dsc-select-all:hover{background:var(--dsc-brand-soft)}.dsc-select-all input{margin:0;accent-color:var(--dsc-brand)}
@@ -1832,7 +1841,7 @@ window.__ModuleLoader__.load({
       const [pairingCode, setPairingCode] = useState('');
       const [deviceName, setDeviceName] = useState('DSH Desktop');
       const [selected, setSelected] = useState<string[]>([]);
-      const [scopes, setScopes] = useState<Record<ConnectorScope, boolean>>({ read: true, prompt: false, approve: false, cancel: false, speech: false });
+      const [scopes, setScopes] = useState<Record<ConnectorScope, boolean>>({ read: true, prompt: true, approve: false, cancel: true, speech: false });
       // null means "no pending edit": the card then mirrors the persisted grant.
       const [grantDraft, setGrantDraft] = useState<{ workspaces: string[]; scopes: ConnectorScope[] } | null>(null);
       const [grantWorkspaceQuery, setGrantWorkspaceQuery] = useState('');
@@ -1906,6 +1915,10 @@ window.__ModuleLoader__.load({
       };
       const startPairing = (): void => {
         if (!confirmServerChange()) return;
+        // Every new challenge starts from the safe defaults; a re-pair must not
+        // inherit workspaces or high-risk scopes from the previous device.
+        setSelected([]);
+        setScopes({ read: true, prompt: true, approve: false, cancel: true, speech: false });
         void run('pair', async () => {
           setShowPairing(false);
           await call(ctx, 'pair.start', { serverUrl, pairingCode, deviceName });
@@ -1923,6 +1936,12 @@ window.__ModuleLoader__.load({
       };
       const toggleWorkspace = (id: string): void => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
       const toggleScope = (scope: ConnectorScope): void => setScopes((current) => ({ ...current, [scope]: !current[scope] }));
+      const selectAccessLevel = (level: 'control' | 'read'): void => setScopes((current) => ({
+        ...current,
+        read: true,
+        prompt: level === 'control',
+        cancel: level === 'control',
+      }));
 
       // The post-pairing editor edits a draft instead of the persisted status so
       // the 2s status poll never overwrites half-finished selections. A null
@@ -2195,16 +2214,30 @@ window.__ModuleLoader__.load({
           h('h2', { className: 'dsc-heading' }, t('challengeTitle')), h('p', { className: 'dsc-copy' }, t('challengeCopy')),
           h('div', { className: 'dsc-row' }, h('span', null, t('server')), h('span', { className: 'dsc-value' }, status.serverUrl)),
           h('div', { className: 'dsc-row' }, h('span', null, t('fingerprint')), h('span', { className: 'dsc-value' }, challenge.fingerprint)),
+          challenge.ownerAccount && h('div', { className: 'dsc-row' }, h('span', null, t('ownerAccount')), h('span', { className: 'dsc-value' }, challenge.ownerAccount)),
           h('div', { className: 'dsc-row' }, h('span', null, t('deviceId')), h('span', { className: 'dsc-value' }, challenge.deviceId)),
           h('div', { className: 'dsc-section' }, t('workspace')),
+          h('p', { className: 'dsc-copy dsc-pairing-hint' }, t('workspaceConfirmation')),
           workspaces.length
             ? workspaces.map((workspace) => h('label', { className: 'dsc-check', key: workspace.id },
               h('input', { type: 'checkbox', checked: selected.includes(workspace.id), onChange: () => toggleWorkspace(workspace.id) }),
               h('div', null, h('div', { className: 'dsc-check-title' }, workspace.title), h('div', { className: 'dsc-check-copy' }, workspace.path))))
             : h('div', { className: 'dsc-empty' }, '—'),
-          h('div', { className: 'dsc-section' }, t('scopes')),
-          h('div', { className: 'dsc-scopes' }, SCOPE_OPTIONS.map(([scope]) =>
-            h('label', { className: 'dsc-check', key: scope }, h('input', { type: 'checkbox', checked: scopes[scope], onChange: () => toggleScope(scope) }), h('span', { className: 'dsc-check-title' }, scopeLabel(t, scope))))),
+          h('div', { className: 'dsc-section' }, t('controlLevel')),
+          h('div', { className: 'dsc-scopes dsc-pairing-levels', role: 'radiogroup', 'aria-label': t('controlLevel') },
+            h('label', { className: `dsc-check ${scopes.prompt && scopes.cancel ? 'dsc-on' : ''}` },
+              h('input', { type: 'radio', name: 'dsh-connect-access-level', checked: scopes.prompt && scopes.cancel, onChange: () => selectAccessLevel('control') }),
+              h('div', null, h('div', { className: 'dsc-check-title' }, t('pairingControl')), h('div', { className: 'dsc-check-copy' }, t('pairingControlCopy')))),
+            h('label', { className: `dsc-check ${!scopes.prompt && !scopes.cancel ? 'dsc-on' : ''}` },
+              h('input', { type: 'radio', name: 'dsh-connect-access-level', checked: !scopes.prompt && !scopes.cancel, onChange: () => selectAccessLevel('read') }),
+              h('div', null, h('div', { className: 'dsc-check-title' }, t('pairingReadOnly')), h('div', { className: 'dsc-check-copy' }, t('pairingReadOnlyCopy'))))),
+          h('div', { className: 'dsc-section' }, t('additionalPermissions')),
+          h('label', { className: 'dsc-check' },
+            h('input', { type: 'checkbox', checked: scopes.approve, onChange: () => toggleScope('approve') }),
+            h('div', null, h('div', { className: 'dsc-check-title' }, t('pairingApprove')), h('div', { className: 'dsc-check-copy' }, t('pairingApproveCopy')))),
+          h('label', { className: 'dsc-check' },
+            h('input', { type: 'checkbox', checked: scopes.speech, onChange: () => toggleScope('speech') }),
+            h('span', { className: 'dsc-check-title' }, t('speech'))),
           error && h('div', { className: 'dsc-error', role: 'alert' }, error),
           h('div', { className: 'dsc-warning' }, t('warning')),
           h('div', { className: 'dsc-actions' },

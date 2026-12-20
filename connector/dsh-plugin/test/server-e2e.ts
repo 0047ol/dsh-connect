@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -60,7 +61,10 @@ const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
 const binary = join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
 let server: ChildProcess | null = null;
 let runtime: ConnectorRuntime | null = null;
+let personalRuntime: ConnectorRuntime | null = null;
 let pairedDeviceId: string | undefined;
+let pairedPersonalDeviceId: string | undefined;
+let mobileUserId = '';
 const serverLog: string[] = [];
 
 interface DevicesResponse {
@@ -248,6 +252,7 @@ async function main(): Promise<void> {
         role: 'member',
       },
     });
+    mobileUserId = mobileUser.id;
     await request('/v1/admin/policies', {
       method: 'POST',
       body: {
@@ -701,7 +706,8 @@ async function main(): Promise<void> {
     assert.equal(host.uploads[1]?.kind, 'file');
     assert.equal(host.uploads[1]?.name, 'notes.txt');
     assert.deepEqual(host.uploads[1]?.bytes, phoneFileBytes);
-    const hostAttachmentPrompt = host.prompts.find((prompt) => prompt.requestId === mobileAttachmentPromptRequestId);
+    const hostAttachmentPrompt = host.prompts.find((prompt) => prompt.requestId
+      === mobileWireRequestId(mobileUser.id, mobileAttachmentPromptRequestId));
     assert.ok(hostAttachmentPrompt, 'attachment-only prompt must reach the Host');
     assert.deepEqual(hostAttachmentPrompt.content, [
       { type: 'file', receiptId: 'e2e-image-receipt' },
@@ -710,9 +716,11 @@ async function main(): Promise<void> {
 
     const queueUrl = `/v1/mobile/sessions/${mobileCreated.sessionId}/queue`;
     const queueQuery = `?deviceId=${deviceId}&workspaceId=ws-1`;
-    const readQueue = () => mobileRequest<{ items: { id: string; text: string }[] }>(queueUrl + queueQuery, phone.accessToken);
+    const readQueue = () => mobileRequest<{ items: { id: string; text: string; requestId?: string }[] }>(queueUrl + queueQuery, phone.accessToken);
     const { items } = await readQueue();
     assert.deepEqual(items.map((item) => item.text), ['mobile follow-up', '附件消息']);
+    assert.deepEqual(items.map((item) => item.requestId), [mobilePromptRequestId, mobileAttachmentPromptRequestId],
+      'queue projection must restore each mobile actor’s original requestId');
     const callsBeforeMutation = host.promptCalls;
     for (const [index, action] of ['steer', 'remove'].entries()) {
       const body = { requestId: `${mobilePromptRequestId}-${action}`, workspaceId: 'ws-1', deviceId, itemId: items[index]!.id, action };
@@ -743,6 +751,203 @@ async function main(): Promise<void> {
     assert.equal(unsupportedValue.error.code, 'method_not_supported');
     await mobileRequest('/v1/mobile/auth/logout', phone.accessToken, { method: 'POST' });
 
+    // A personal pairing code creates an owned desktop and owner access without
+    // adding an AccessPolicy. Use a second real Connector and Host so the legacy
+    // bootstrap device above remains an independent regression.
+    type PolicyList = { readonly policies: readonly {
+      readonly policyId: string;
+      readonly memberIds: readonly string[];
+      readonly rules: readonly { readonly deviceId: string }[];
+    }[] };
+    const policiesBeforePersonal = await request<PolicyList>('/v1/admin/policies');
+    const mobileWebSession = await mobileRequest<{ readonly token: string; readonly user: { readonly id: string } }>(
+      '/v1/admin/auth/login', '',
+      { method: 'POST', body: { email: mobileEmail, password: mobilePassword } },
+    );
+    assert.equal(mobileWebSession.user.id, mobileUser.id);
+    const personalPairing = await mobileRequest<{ readonly code: string }>('/v1/me/pairing-codes', mobileWebSession.token, {
+      method: 'POST',
+    });
+    const personalWorkspaceRoot = join(temp, 'personal-workspace');
+    await mkdir(personalWorkspaceRoot, { recursive: true });
+    const personalHost = createHost(personalWorkspaceRoot, attachmentPath, attachmentBytes);
+    personalRuntime = new ConnectorRuntime({
+      ctx: personalHost.ctx,
+      store: new FileStateStore(join(temp, 'personal-connector-state.json')),
+      serverUrl,
+      connectorVersion: '0.1.0-personal-e2e',
+      logger: { warn(...args: unknown[]) { serverLog.push(`personal connector: ${args.join(' ')}\n`); } },
+    });
+    const personalChallenge = await personalRuntime.pairing.startPairing({
+      pairingCode: personalPairing.code,
+      deviceName: 'E2E Personal Desktop',
+    });
+    const personalDeviceId = personalChallenge.deviceId;
+    pairedPersonalDeviceId = personalDeviceId;
+    await personalRuntime.authorize({
+      workspaces: [{ id: 'ws-1', name: 'E2E Personal Workspace', path: personalWorkspaceRoot }],
+      scopes: ['read', 'prompt', 'cancel'],
+    });
+    await waitFor(() => personalRuntime?.transport.connected === true, 'personal Connector connection');
+
+    const personalPhone = await mobileRequest<{ readonly accessToken: string }>('/v1/mobile/auth/login', '', {
+      method: 'POST',
+      body: {
+        email: mobileEmail,
+        password: mobilePassword,
+        deviceName: 'E2E Personal iPhone',
+        platform: 'ios',
+        appVersion: '0.1.0',
+      },
+    });
+    type OwnedDevices = { readonly devices: readonly {
+      readonly deviceId: string;
+      readonly visibleWorkspaceCount: number;
+      readonly totalWorkspaceCount: number;
+    }[] };
+    const ownedBeforeHide = await mobileRequest<OwnedDevices>('/v1/mobile/devices', personalPhone.accessToken);
+    assert.equal(ownedBeforeHide.devices.length, 1, 'only the personal desktop is owned by mobileUser');
+    assert.equal(ownedBeforeHide.devices[0]?.deviceId, personalDeviceId);
+    assert.equal(ownedBeforeHide.devices[0]?.visibleWorkspaceCount, 1);
+    assert.equal(ownedBeforeHide.devices[0]?.totalWorkspaceCount, 1);
+    type MobileAccess = { readonly desktops: readonly {
+      readonly deviceId: string;
+      readonly availableWorkspaces: readonly { readonly id: string; readonly scopes?: readonly string[] }[];
+      readonly availableScopes: readonly string[];
+    }[] };
+    const personalAccess = await mobileRequest<MobileAccess>('/v1/mobile/access', personalPhone.accessToken);
+    const ownedAccess = personalAccess.desktops.find((desktop) => desktop.deviceId === personalDeviceId);
+    assert.ok(ownedAccess, 'ownership alone exposes the personal desktop');
+    assert.deepEqual([...ownedAccess.availableScopes].sort(), ['cancel', 'prompt', 'read']);
+    assert.equal(ownedAccess.availableWorkspaces.length, 1);
+    assert.equal(ownedAccess.availableWorkspaces[0]?.id, 'ws-1');
+    assert.deepEqual([...(ownedAccess.availableWorkspaces[0]?.scopes ?? [])].sort(), ['cancel', 'prompt', 'read']);
+    assert.equal(ownedAccess.availableScopes.includes('approve'), false);
+
+    const otherEmail = `e2e-no-policy-${Date.now()}-${process.pid}@example.com`;
+    const otherPassword = 'e2e-no-policy-password-not-for-production';
+    const otherUser = await request<{ readonly id: string }>('/v1/admin/users', {
+      method: 'POST',
+      body: { email: otherEmail, displayName: 'E2E No Policy User', password: otherPassword, role: 'member' },
+    });
+    const otherPhone = await mobileRequest<{ readonly accessToken: string }>('/v1/mobile/auth/login', '', {
+      method: 'POST',
+      body: {
+        email: otherEmail,
+        password: otherPassword,
+        deviceName: 'E2E Other Android',
+        platform: 'android',
+        appVersion: '0.1.0',
+      },
+    });
+    const otherOwned = await mobileRequest<OwnedDevices>('/v1/mobile/devices', otherPhone.accessToken);
+    assert.deepEqual(otherOwned.devices, [], 'another user must not inherit the owned device');
+    const otherAccess = await mobileRequest<MobileAccess>('/v1/mobile/access', otherPhone.accessToken);
+    assert.equal(otherAccess.desktops.some((desktop) => desktop.deviceId === personalDeviceId), false,
+      'another user must not inherit owner permissions');
+
+    const policiesAfterPairing = await request<PolicyList>('/v1/admin/policies');
+    assert.deepEqual(policiesAfterPairing, policiesBeforePersonal,
+      'personal pairing and owner access must not create or modify AccessPolicies');
+    assert.equal(policiesAfterPairing.policies.some((policy) => policy.memberIds.includes(mobileUser.id)
+      && policy.rules.some((rule) => rule.deviceId === personalDeviceId)), false,
+    'the owned device must not appear in a mobileUser policy');
+
+    const visibilityPath = `/v1/me/desktop-devices/${personalDeviceId}/workspaces/ws-1/mobile-visibility`;
+    const hidden = await mobileRequest<{ readonly visible: boolean }>(visibilityPath, mobileWebSession.token, {
+      method: 'PUT', body: { visible: false },
+    });
+    assert.equal(hidden.visible, false);
+    const hiddenAccess = await mobileRequest<MobileAccess>('/v1/mobile/access', personalPhone.accessToken);
+    assert.equal(hiddenAccess.desktops.some((desktop) => desktop.deviceId === personalDeviceId), false,
+      'hidden personal desktop must fail closed in access overview');
+    type MobileWorkspaces = { readonly workspaces: readonly {
+      readonly deviceId: string;
+      readonly workspace: { readonly id: string };
+    }[] };
+    const hiddenWorkspaces = await mobileRequest<MobileWorkspaces>('/v1/mobile/workspaces', personalPhone.accessToken);
+    assert.equal(hiddenWorkspaces.workspaces.some((item) => item.deviceId === personalDeviceId
+      && item.workspace.id === 'ws-1'), false, 'hidden workspace must not remain listed');
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions?deviceId=${personalDeviceId}&workspaceId=ws-1`, personalPhone.accessToken,
+    ), /403 forbidden/, 'hidden workspace direct session list must fail closed');
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${personalDeviceId}&workspaceId=ws-1`,
+      personalPhone.accessToken,
+    ), /403 forbidden/, 'hidden workspace direct transcript must fail closed');
+    const ownedAfterHide = await mobileRequest<OwnedDevices>('/v1/mobile/devices', personalPhone.accessToken);
+    assert.equal(ownedAfterHide.devices.length, 1, 'hiding every workspace must retain the owned device');
+    assert.equal(ownedAfterHide.devices[0]?.deviceId, personalDeviceId);
+    assert.equal(ownedAfterHide.devices[0]?.visibleWorkspaceCount, 0);
+    assert.equal(ownedAfterHide.devices[0]?.totalWorkspaceCount, 1);
+
+    const restored = await mobileRequest<{ readonly visible: boolean }>(visibilityPath, mobileWebSession.token, {
+      method: 'PUT', body: { visible: true },
+    });
+    assert.equal(restored.visible, true);
+    const restoredAccess = await mobileRequest<MobileAccess>('/v1/mobile/access', personalPhone.accessToken);
+    assert.ok(restoredAccess.desktops.some((desktop) => desktop.deviceId === personalDeviceId),
+      'restoring visibility must restore owner access without a policy');
+    const restoredWorkspaces = await mobileRequest<MobileWorkspaces>('/v1/mobile/workspaces', personalPhone.accessToken);
+    assert.ok(restoredWorkspaces.workspaces.some((item) => item.deviceId === personalDeviceId
+      && item.workspace.id === 'ws-1'), 'restored workspace must be listed again');
+    const restoredSessions = await mobileRequest<SessionListResponse>(
+      `/v1/mobile/sessions?deviceId=${personalDeviceId}&workspaceId=ws-1`, personalPhone.accessToken,
+    );
+    assert.ok(restoredSessions.sessions.some((session) => session.sessionId === existingSessionId));
+    const restoredTranscript = await mobileRequest<{ readonly messages: readonly { readonly role: string }[] }>(
+      `/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${personalDeviceId}&workspaceId=ws-1`,
+      personalPhone.accessToken,
+    );
+    assert.deepEqual(restoredTranscript.messages.map((message) => message.role), ['user', 'assistant']);
+    const ownedAfterRestore = await mobileRequest<OwnedDevices>('/v1/mobile/devices', personalPhone.accessToken);
+    assert.equal(ownedAfterRestore.devices[0]?.visibleWorkspaceCount, 1);
+    assert.deepEqual(await request<PolicyList>('/v1/admin/policies'), policiesBeforePersonal,
+      'hide and restore must not create or modify AccessPolicies');
+
+    // Idempotency is scoped to the mobile actor, not the bare client requestId.
+    // Once the other user receives an explicit policy, both actors must reach
+    // the same real Connector independently with an identical client request body.
+    await request('/v1/admin/policies', {
+      method: 'POST',
+      body: {
+        name: `E2E personal actor isolation ${Date.now()}-${process.pid}`,
+        memberIds: [otherUser.id],
+        rules: [{ deviceId: personalDeviceId, workspaceIds: ['ws-1'], scopes: ['read', 'prompt'] }],
+      },
+    });
+    const sharedPromptRequestId = `mobile-shared-actor-e2e-${Date.now()}-${process.pid}`;
+    const sharedPromptBody = {
+      requestId: sharedPromptRequestId,
+      deviceId: personalDeviceId,
+      workspaceId: 'ws-1',
+      mode: 'queue',
+      text: 'same requestId from two actors',
+    };
+    const personalSharedPrompt = await mobileRequest<PromptResponse>(
+      `/v1/mobile/sessions/${existingSessionId}/prompt`, personalPhone.accessToken,
+      { method: 'POST', body: sharedPromptBody },
+    );
+    const otherSharedPrompt = await mobileRequest<PromptResponse>(
+      `/v1/mobile/sessions/${existingSessionId}/prompt`, otherPhone.accessToken,
+      { method: 'POST', body: sharedPromptBody },
+    );
+    assert.equal(personalSharedPrompt.status, 'accepted');
+    assert.equal(personalSharedPrompt.requestId, sharedPromptRequestId);
+    assert.equal(otherSharedPrompt.status, 'accepted');
+    assert.equal(otherSharedPrompt.requestId, sharedPromptRequestId);
+    assert.equal(personalHost.promptCalls, 2,
+      'identical requestIds from different actors must reach Host independently');
+    const personalWireRequestId = mobileWireRequestId(mobileUser.id, sharedPromptRequestId);
+    const otherWireRequestId = mobileWireRequestId(otherUser.id, sharedPromptRequestId);
+    assert.notEqual(personalWireRequestId, otherWireRequestId);
+    assert.equal(personalHost.prompts[0]?.requestId, personalWireRequestId);
+    assert.equal(personalHost.prompts[1]?.requestId, otherWireRequestId);
+
+    await mobileRequest('/v1/mobile/auth/logout', personalPhone.accessToken, { method: 'POST' });
+    await mobileRequest('/v1/mobile/auth/logout', otherPhone.accessToken, { method: 'POST' });
+    await mobileRequest('/v1/admin/auth/logout', mobileWebSession.token, { method: 'POST' });
+
     runtime.stop();
     runtime = null;
     await delay(200);
@@ -769,7 +974,11 @@ async function main(): Promise<void> {
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
-      'generated expert display projection preserves raw mobile transcript text',
+        'generated expert display projection preserves raw mobile transcript text',
+        'personal Web pairing → independent owned Connector/device without AccessPolicy creation',
+        'personal owner directory/access + unrelated-user isolation',
+        'personal mobile visibility hide fail-closed + owned device count retained + restore',
+        'personal same-requestId actor isolation reaches Host once per authorized user',
         'mobile feedback list/put/delete + process replay + cache-loss CAS/absent retry + forbidden + conflict + missing Host capability',
         'phone image/file upload → Connector download → Host receipts → attachment-only prompt',
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
@@ -781,6 +990,7 @@ async function main(): Promise<void> {
     console.error(serverLog.join(''));
     throw error;
   } finally {
+    personalRuntime?.stop();
     runtime?.stop();
     if (pairedDeviceId) {
       // The E2E may run against a developer database. Remove only the device it
@@ -789,6 +999,13 @@ async function main(): Promise<void> {
         await request(`/v1/admin/devices/${pairedDeviceId}`, { method: 'DELETE' });
       } catch (error) {
         serverLog.push(`e2e cleanup failed: ${String(error)}\n`);
+      }
+    }
+    if (pairedPersonalDeviceId) {
+      try {
+        await request(`/v1/admin/devices/${pairedPersonalDeviceId}`, { method: 'DELETE' });
+      } catch (error) {
+        serverLog.push(`personal e2e cleanup failed: ${String(error)}\n`);
       }
     }
     if (server && server.exitCode === null) {
@@ -859,6 +1076,12 @@ async function mobileRequest<T = unknown>(
     throw new Error(`${response.status} ${String(error?.code)}: ${String(error?.message)}`);
   }
   return value as T;
+}
+
+function mobileWireRequestId(actorUserId: string, rawRequestId: string): string {
+  if (!actorUserId) return rawRequestId;
+  const digest = createHash('sha256').update(`${actorUserId}\0${rawRequestId}`).digest();
+  return `mob_${digest.subarray(0, 16).toString('hex')}`;
 }
 
 async function request<T = unknown>(path: string, { method = 'GET', body }: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -1141,9 +1364,10 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
           return { accepted: true };
         },
         async prompt(request: SessionPromptRequest) {
-          if (request.requestId === mobilePromptRequestId || request.requestId === mobileAttachmentPromptRequestId) {
+          if (request.requestId === mobileWireRequestId(mobileUserId, mobilePromptRequestId)
+            || request.requestId === mobileWireRequestId(mobileUserId, mobileAttachmentPromptRequestId)) {
             const items = pending.get(request.sessionId) ?? [];
-            items.push({ id: request.requestId + '-occurrence', placement: 'queued', content: request.content });
+            items.push({ id: request.requestId + '-occurrence', rpcId: request.requestId, placement: 'queued', content: request.content });
             pending.set(request.sessionId, items);
           }
           host.promptCalls += 1;

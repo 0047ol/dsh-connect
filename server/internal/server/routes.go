@@ -23,6 +23,7 @@ func (s *Server) routes() http.Handler {
 
 func (s *Server) registerAPIRoutes(mux chi.Router) {
 	s.adminRoutes(mux)
+	s.personalRoutes(mux)
 	s.mobileRoutes(mux)
 	s.connectorRoutes(mux)
 	s.bootstrapRoutes(mux)

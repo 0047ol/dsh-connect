@@ -22,6 +22,7 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
+	"github.com/deepseek/dsh-connect/server/ent/mobileworkspacepreference"
 	"github.com/deepseek/dsh-connect/server/ent/pairingcode"
 	"github.com/deepseek/dsh-connect/server/ent/schema"
 	"github.com/deepseek/dsh-connect/server/ent/sessionattachment"
@@ -37,21 +38,22 @@ const (
 	OpUpdateOne = ent.OpUpdateOne
 
 	// Node types.
-	TypeAccessPolicy      = "AccessPolicy"
-	TypeAdminSession      = "AdminSession"
-	TypeApprovalPolicy    = "ApprovalPolicy"
-	TypeAttachmentBlob    = "AttachmentBlob"
-	TypeAuditEntry        = "AuditEntry"
-	TypeDevice            = "Device"
-	TypeExpert            = "Expert"
-	TypeExpertRelease     = "ExpertRelease"
-	TypeIdempotencyRecord = "IdempotencyRecord"
-	TypeMobileAccessGrant = "MobileAccessGrant"
-	TypeMobileDevice      = "MobileDevice"
-	TypeMobilePairingCode = "MobilePairingCode"
-	TypePairingCode       = "PairingCode"
-	TypeSessionAttachment = "SessionAttachment"
-	TypeUser              = "User"
+	TypeAccessPolicy              = "AccessPolicy"
+	TypeAdminSession              = "AdminSession"
+	TypeApprovalPolicy            = "ApprovalPolicy"
+	TypeAttachmentBlob            = "AttachmentBlob"
+	TypeAuditEntry                = "AuditEntry"
+	TypeDevice                    = "Device"
+	TypeExpert                    = "Expert"
+	TypeExpertRelease             = "ExpertRelease"
+	TypeIdempotencyRecord         = "IdempotencyRecord"
+	TypeMobileAccessGrant         = "MobileAccessGrant"
+	TypeMobileDevice              = "MobileDevice"
+	TypeMobilePairingCode         = "MobilePairingCode"
+	TypeMobileWorkspacePreference = "MobileWorkspacePreference"
+	TypePairingCode               = "PairingCode"
+	TypeSessionAttachment         = "SessionAttachment"
+	TypeUser                      = "User"
 )
 
 // AccessPolicyMutation represents an operation that mutates the AccessPolicy nodes in the graph.
@@ -1475,6 +1477,23 @@ func (m *DeviceMutation) OldConnectorVersion(ctx context.Context) (v string, err
 	return oldValue.ConnectorVersion, nil
 }
 
+// OldOwnerUserID returns the old "owner_user_id" field's value of the Device entity.
+// If the Device object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DeviceMutation) OldOwnerUserID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
 // OldStatus returns the old "status" field's value of the Device entity.
 // If the Device object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
@@ -1639,6 +1658,8 @@ func (m *DeviceMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldFingerprint(ctx)
 	case device.FieldConnectorVersion:
 		return m.OldConnectorVersion(ctx)
+	case device.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
 	case device.FieldStatus:
 		return m.OldStatus(ctx)
 	case device.FieldWorkspaces:
@@ -2365,6 +2386,23 @@ func (m *IdempotencyRecordMutation) OldRequestID(ctx context.Context) (v string,
 	return oldValue.RequestID, nil
 }
 
+// OldActorUserID returns the old "actor_user_id" field's value of the IdempotencyRecord entity.
+// If the IdempotencyRecord object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IdempotencyRecordMutation) OldActorUserID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldActorUserID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldActorUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActorUserID: %w", err)
+	}
+	return oldValue.ActorUserID, nil
+}
+
 // OldMethod returns the old "method" field's value of the IdempotencyRecord entity.
 // If the IdempotencyRecord object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
@@ -2542,6 +2580,8 @@ func (m *IdempotencyRecordMutation) OldField(ctx context.Context, name string) (
 	switch name {
 	case idempotencyrecord.FieldRequestID:
 		return m.OldRequestID(ctx)
+	case idempotencyrecord.FieldActorUserID:
+		return m.OldActorUserID(ctx)
 	case idempotencyrecord.FieldMethod:
 		return m.OldMethod(ctx)
 	case idempotencyrecord.FieldDeviceID:
@@ -3490,6 +3530,215 @@ func (m *MobilePairingCodeMutation) OldField(ctx context.Context, name string) (
 	return nil, fmt.Errorf("unknown MobilePairingCode field %s", name)
 }
 
+// MobileWorkspacePreferenceMutation represents an operation that mutates the MobileWorkspacePreference nodes in the graph.
+type MobileWorkspacePreferenceMutation struct {
+	mobileworkspacepreference.Mutation
+	config
+	id       *int
+	done     bool
+	oldValue func(context.Context) (*MobileWorkspacePreference, error)
+}
+
+var _ ent.Mutation = (*MobileWorkspacePreferenceMutation)(nil)
+
+// mobileworkspacepreferenceOption allows management of the mutation configuration using functional options.
+type mobileworkspacepreferenceOption func(*MobileWorkspacePreferenceMutation)
+
+// newMobileWorkspacePreferenceMutation creates new mutation for the MobileWorkspacePreference entity.
+func newMobileWorkspacePreferenceMutation(c config, op Op, opts ...mobileworkspacepreferenceOption) *MobileWorkspacePreferenceMutation {
+	m := &MobileWorkspacePreferenceMutation{
+		Mutation: *mobileworkspacepreference.NewMutation(op),
+		config:   c,
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MobileWorkspacePreferenceMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// withMobileWorkspacePreferenceID sets the ID field of the mutation.
+func withMobileWorkspacePreferenceID(id int) mobileworkspacepreferenceOption {
+	return func(m *MobileWorkspacePreferenceMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MobileWorkspacePreference
+		)
+		m.oldValue = func(ctx context.Context) (*MobileWorkspacePreference, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MobileWorkspacePreference.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMobileWorkspacePreference sets the old MobileWorkspacePreference of the mutation.
+func withMobileWorkspacePreference(node *MobileWorkspacePreference) mobileworkspacepreferenceOption {
+	return func(m *MobileWorkspacePreferenceMutation) {
+		m.oldValue = func(context.Context) (*MobileWorkspacePreference, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MobileWorkspacePreferenceMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MobileWorkspacePreferenceMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MobileWorkspacePreferenceMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.Op().Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.Op().Is(OpUpdate | OpDelete):
+		return m.Client().MobileWorkspacePreference.Query().Where(m.Predicates()...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.Op())
+	}
+}
+
+// OldUserID returns the old "user_id" field's value of the MobileWorkspacePreference entity.
+// If the MobileWorkspacePreference object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MobileWorkspacePreferenceMutation) OldUserID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// OldDeviceID returns the old "device_id" field's value of the MobileWorkspacePreference entity.
+// If the MobileWorkspacePreference object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MobileWorkspacePreferenceMutation) OldDeviceID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldDeviceID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeviceID: %w", err)
+	}
+	return oldValue.DeviceID, nil
+}
+
+// OldWorkspaceID returns the old "workspace_id" field's value of the MobileWorkspacePreference entity.
+// If the MobileWorkspacePreference object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MobileWorkspacePreferenceMutation) OldWorkspaceID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldWorkspaceID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldWorkspaceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWorkspaceID: %w", err)
+	}
+	return oldValue.WorkspaceID, nil
+}
+
+// OldVisible returns the old "visible" field's value of the MobileWorkspacePreference entity.
+// If the MobileWorkspacePreference object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MobileWorkspacePreferenceMutation) OldVisible(ctx context.Context) (v bool, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldVisible is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldVisible requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVisible: %w", err)
+	}
+	return oldValue.Visible, nil
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the MobileWorkspacePreference entity.
+// If the MobileWorkspacePreference object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MobileWorkspacePreferenceMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MobileWorkspacePreferenceMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mobileworkspacepreference.FieldUserID:
+		return m.OldUserID(ctx)
+	case mobileworkspacepreference.FieldDeviceID:
+		return m.OldDeviceID(ctx)
+	case mobileworkspacepreference.FieldWorkspaceID:
+		return m.OldWorkspaceID(ctx)
+	case mobileworkspacepreference.FieldVisible:
+		return m.OldVisible(ctx)
+	case mobileworkspacepreference.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MobileWorkspacePreference field %s", name)
+}
+
 // PairingCodeMutation represents an operation that mutates the PairingCode nodes in the graph.
 type PairingCodeMutation struct {
 	pairingcode.Mutation
@@ -3612,6 +3861,40 @@ func (m *PairingCodeMutation) OldCodeHash(ctx context.Context) (v string, err er
 	return oldValue.CodeHash, nil
 }
 
+// OldCreatedByUserID returns the old "created_by_user_id" field's value of the PairingCode entity.
+// If the PairingCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PairingCodeMutation) OldCreatedByUserID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedByUserID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldCreatedByUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedByUserID: %w", err)
+	}
+	return oldValue.CreatedByUserID, nil
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the PairingCode entity.
+// If the PairingCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PairingCodeMutation) OldOwnerUserID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
 // OldCreatedAt returns the old "created_at" field's value of the PairingCode entity.
 // If the PairingCode object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
@@ -3687,6 +3970,10 @@ func (m *PairingCodeMutation) OldField(ctx context.Context, name string) (ent.Va
 	switch name {
 	case pairingcode.FieldCodeHash:
 		return m.OldCodeHash(ctx)
+	case pairingcode.FieldCreatedByUserID:
+		return m.OldCreatedByUserID(ctx)
+	case pairingcode.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
 	case pairingcode.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case pairingcode.FieldExpiresAt:

@@ -7,9 +7,11 @@ info:
     default to `Authorization: Bearer $DSH_CONNECT_BOOTSTRAP_TOKEN`; Web Admin
     login sessions are also accepted by `/v1/admin` handlers. Mobile user login and
     refresh use their own credential flow, and `/v1/mobile/*` access tokens are
-    never bootstrap or Web Admin tokens. Mobile session access requires an enabled
-    user access policy for the desktop, workspace and action, intersected with the
-    Connector's current grants; login alone grants nothing. JSON request bodies reject unknown
+    never bootstrap or Web Admin tokens. Mobile session access is the union of
+    ownership-derived access and enabled user policies, intersected with the
+    Connector's current grants and the account's workspace visibility; login alone
+    grants nothing. `/v1/me/*` uses Web Admin sessions for self-service resources only.
+    JSON request bodies reject unknown
     fields. The Connector pairing/device channel is defined
     in asyncapi.yaml. Session facts are returned by Connector; Server never reads
     DSH files.
@@ -35,6 +37,8 @@ tags:
     description: Mobile user login, device identity, token rotation and administrative revocation.
   - name: mobileAccess
     description: User-policy access to workspaces, sessions and prompts.
+  - name: personal
+    description: Self-service pairing, owned devices and per-account preferences.
 paths:
   /v1/pairing/desktop-codes:
     post:
@@ -1069,6 +1073,176 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /v1/me/pairing-codes:
+    post:
+      tags: [personal]
+      operationId: createPersonalDesktopPairingCode
+      summary: Create a desktop pairing code owned by the current account
+      description: Any active Web role may create a code for their own account. Both creator and future device owner are Server-derived; no request body or user id is accepted. Legacy admin/bootstrap codes remain unowned.
+      security:
+        - adminBearer: []
+      responses:
+        "201":
+          description: Pairing code created; plaintext is returned only here.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalDesktopPairingCodeResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    get:
+      tags: [personal]
+      operationId: listPersonalDesktopPairingCodes
+      summary: List only pairing codes created by the current account
+      security:
+        - adminBearer: []
+      responses:
+        "200":
+          description: Up to twenty personal codes, newest first, without plaintext or hashes.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalDesktopPairingCodeListResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/desktop-devices:
+    get:
+      tags: [personal]
+      operationId: listPersonalDesktopDevices
+      summary: List owned desktops and effectively shared workspaces
+      description: Owned devices include management metadata. Shared devices are display-safe projections limited to effective workspaces and omit fingerprints, token state and filesystem paths. Workspace mobileVisible values are this account's preferences and default to true; they do not alter Connector grants.
+      security:
+        - adminBearer: []
+      responses:
+        "200":
+          description: Owned and shared display-safe DTOs; no token, hash, shared fingerprint or shared path material is exposed.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalDesktopDeviceListResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/desktop-devices/{deviceId}:
+    parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+    patch:
+      tags: [personal]
+      operationId: renamePersonalDesktopDevice
+      summary: Rename an owned desktop device
+      description: The conditional Store write requires persisted ownerUserId to match the caller. Unknown fields are rejected; a non-owned id returns 404.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalDesktopDeviceUpdateRequest}
+      responses:
+        "200":
+          description: Renamed owned device.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminDevice}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/desktop-devices/{deviceId}/revoke:
+    post:
+      tags: [personal]
+      operationId: revokePersonalDesktopDevice
+      summary: Revoke an owned desktop Connector credential
+      description: Only the owner may revoke. The desktop row is retained as revoked and no DSH-local session is deleted.
+      security:
+        - adminBearer: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+      responses:
+        "200":
+          description: Owned desktop revoked and disconnected.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalRevokeResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/desktop-devices/{deviceId}/workspaces/{workspaceId}/mobile-visibility:
+    put:
+      tags: [personal]
+      operationId: setPersonalMobileWorkspaceVisibility
+      summary: Set this account's mobile visibility for one workspace
+      description: Requires current owner/policy access intersected with Connector grants. Shared users may set their own preference. The body is exactly {visible:boolean}; visibility does not grant permission or affect other users. Changes close affected mobile streams.
+      security:
+        - adminBearer: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+        - name: workspaceId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/personal.schema.json#/$defs/MobileVisibilityRequest}
+      responses:
+        "200":
+          description: Persisted per-account preference.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/MobileVisibilityResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/mobile-devices:
+    get:
+      tags: [personal]
+      operationId: listPersonalMobileDevices
+      summary: List mobile login devices owned by the current account
+      security:
+        - adminBearer: []
+      responses:
+        "200":
+          description: Personal login devices without credential material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileDeviceListResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/me/mobile-devices/{mobileDeviceId}/revoke:
+    post:
+      tags: [personal]
+      operationId: revokePersonalMobileDevice
+      summary: Revoke a mobile login device owned by the current account
+      security:
+        - adminBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/MobileDeviceId"}
+      responses:
+        "200":
+          description: Personal mobile device revoked; other accounts and DSH sessions are unaffected.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/personal.schema.json#/$defs/PersonalRevokeResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/auth/login:
     post:
       tags: [mobile]
@@ -1077,7 +1251,7 @@ paths:
       description: |
         Verifies the active user's email and password, then creates a mobile login
         device and returns short-lived access and rotating refresh tokens. The
-        password is never persisted. Desktop permissions come only from the user's
+        password is never persisted. Desktop permissions come from ownership and
         enabled access policies intersected with current Connector grants.
         Repeated failed attempts are rate limited by source IP and normalized email.
       security: []
@@ -1162,9 +1336,10 @@ paths:
       operationId: getMobileAccessOverview
       summary: List the current user's effective desktop permissions
       description: |
-        Returns enabled user-policy permissions intersected with each Connector's
-        current workspaces and scopes. Mobile device identity does not alter the
-        result. Desktop filesystem paths are never included.
+        Returns ownership-derived and enabled user-policy permissions intersected
+        with each Connector's current workspaces/scopes and this account's visibility
+        preferences. Mobile device identity does not alter the result. Desktop
+        filesystem paths are never included.
       security:
         - mobileBearer: []
       responses:
@@ -1173,6 +1348,22 @@ paths:
           content:
             application/json:
               schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileAccessOverviewResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/devices:
+    get:
+      tags: [mobileAccess]
+      operationId: listMobileOwnedDevices
+      summary: List desktop devices owned by the current mobile account
+      description: Ownership alone determines membership, so an all-hidden device remains present. Counts reflect current effective visible workspaces. Paths, tokens, hashes and fingerprints are never returned.
+      security:
+        - mobileBearer: []
+      responses:
+        "200":
+          description: Owned desktop summaries and visible/total workspace counts.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileOwnedDeviceListResponse}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/workspaces:

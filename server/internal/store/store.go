@@ -16,6 +16,7 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/deepseek/dsh-connect/server/ent"
+	entmigrate "github.com/deepseek/dsh-connect/server/ent/migrate"
 	entschema "github.com/deepseek/dsh-connect/server/ent/schema"
 	"github.com/deepseek/dsh-connect/server/internal/protocol"
 
@@ -49,11 +50,13 @@ var (
 
 // PairingCode is a one-time desktop pairing code. Only CodeHash is persisted.
 type PairingCode struct {
-	CodeHash  string     `json:"codeHash"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	UsedAt    *time.Time `json:"usedAt,omitempty"`
-	DeviceID  string     `json:"deviceId,omitempty"`
+	CodeHash        string     `json:"codeHash"`
+	CreatedByUserID string     `json:"createdByUserId,omitempty"`
+	OwnerUserID     string     `json:"ownerUserId,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	ExpiresAt       time.Time  `json:"expiresAt"`
+	UsedAt          *time.Time `json:"usedAt,omitempty"`
+	DeviceID        string     `json:"deviceId,omitempty"`
 }
 
 // DeviceRecord couples the public device projection with its credential hashes.
@@ -67,6 +70,7 @@ type DeviceRecord struct {
 // IdempotencyRecord stores the durable outcome of session.create, ordinary/expert prompt, model.select or queue.update.
 type IdempotencyRecord struct {
 	RequestID   string          `json:"requestId"`
+	ActorUserID string          `json:"actorUserId,omitempty"`
 	Method      string          `json:"method"`
 	DeviceID    string          `json:"deviceId"`
 	RequestHash string          `json:"requestHash"`
@@ -196,9 +200,10 @@ func (s *Store) DatabaseDialect() string {
 	return s.databaseDialect
 }
 
-// Migrate creates missing tables, columns and indexes. It never drops data.
+// Migrate creates missing tables, columns and indexes. Obsolete indexes may be
+// replaced (notably request_id's former global unique index); rows are never dropped.
 func (s *Store) Migrate(ctx context.Context) error {
-	if err := s.client.Schema.Create(ctx); err != nil {
+	if err := s.client.Schema.Create(ctx, entmigrate.WithDropIndex(true)); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
 	return nil
@@ -241,6 +246,7 @@ func toDeviceRecord(device *ent.Device) DeviceRecord {
 			DeviceName:       device.DeviceName,
 			Fingerprint:      device.Fingerprint,
 			ConnectorVersion: device.ConnectorVersion,
+			OwnerUserID:      device.OwnerUserID,
 			Status:           device.Status,
 			Workspaces:       toProtocolWorkspaces(device.Workspaces),
 			Scopes:           append([]string(nil), device.Scopes...),
@@ -257,6 +263,7 @@ func toDeviceRecord(device *ent.Device) DeviceRecord {
 func toIdempotencyRecord(record *ent.IdempotencyRecord) IdempotencyRecord {
 	result := IdempotencyRecord{
 		RequestID:   record.RequestID,
+		ActorUserID: record.ActorUserID,
 		Method:      record.Method,
 		DeviceID:    record.DeviceID,
 		RequestHash: record.RequestHash,

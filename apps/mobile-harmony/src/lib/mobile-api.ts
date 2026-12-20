@@ -23,6 +23,7 @@ import type {
   MobileModelSelection,
   MobileModelSelectInput,
   MobileModelSelectResult,
+  MobileOwnedDeviceList,
   MobilePlatform,
   MobileSession,
   MobileSessionCreateResult,
@@ -302,6 +303,17 @@ export async function getMobileAccessOverview(
     accessToken,
   });
   return parseAccessOverview(payload);
+}
+
+export async function getMobileOwnedDevices(
+  serverUrl: string,
+  accessToken: string,
+): Promise<MobileOwnedDeviceList> {
+  const payload = await requestJSON(serverUrl, '/v1/mobile/devices', {
+    method: 'GET',
+    accessToken,
+  });
+  return parseOwnedDevices(payload);
 }
 
 export async function getMobileInteractions(
@@ -990,6 +1002,30 @@ function parseUser(value: unknown): MobileUser {
 function parseAccessOverview(value: unknown): MobileAccessOverview {
   if (!isRecord(value) || !Array.isArray(value.desktops)) throw invalidResponse();
   return { desktops: value.desktops.map(parseDesktopAccess) };
+}
+
+function parseOwnedDevices(value: unknown): MobileOwnedDeviceList {
+  if (!isRecord(value) || !Array.isArray(value.devices)) throw invalidResponse();
+  return {
+    devices: value.devices.map((entry) => {
+      if (!isRecord(entry)
+        || !Number.isInteger(entry.visibleWorkspaceCount)
+        || !Number.isInteger(entry.totalWorkspaceCount)
+        || requiredNonnegativeNumber(entry.visibleWorkspaceCount) > requiredNonnegativeNumber(entry.totalWorkspaceCount)) {
+        throw invalidResponse();
+      }
+      return {
+        deviceId: requiredString(entry.deviceId),
+        deviceName: requiredString(entry.deviceName),
+        connectorVersion: requiredString(entry.connectorVersion),
+        status: requiredString(entry.status),
+        online: entry.online === true,
+        ...(typeof entry.lastSeenAt === 'string' ? { lastSeenAt: requiredDate(entry.lastSeenAt) } : {}),
+        visibleWorkspaceCount: requiredNonnegativeNumber(entry.visibleWorkspaceCount),
+        totalWorkspaceCount: requiredNonnegativeNumber(entry.totalWorkspaceCount),
+      };
+    }),
+  };
 }
 
 function parseDesktopAccess(value: unknown): MobileDesktopAccess {

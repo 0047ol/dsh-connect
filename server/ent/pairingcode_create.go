@@ -28,6 +28,34 @@ func (_c *PairingCodeCreate) SetCodeHash(v string) *PairingCodeCreate {
 	return _c
 }
 
+// SetCreatedByUserID sets the "created_by_user_id" field.
+func (_c *PairingCodeCreate) SetCreatedByUserID(v string) *PairingCodeCreate {
+	_c.mutation.SetCreatedByUserID(v)
+	return _c
+}
+
+// SetNillableCreatedByUserID sets the "created_by_user_id" field if the given value is not nil.
+func (_c *PairingCodeCreate) SetNillableCreatedByUserID(v *string) *PairingCodeCreate {
+	if v != nil {
+		_c.SetCreatedByUserID(*v)
+	}
+	return _c
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (_c *PairingCodeCreate) SetOwnerUserID(v string) *PairingCodeCreate {
+	_c.mutation.SetOwnerUserID(v)
+	return _c
+}
+
+// SetNillableOwnerUserID sets the "owner_user_id" field if the given value is not nil.
+func (_c *PairingCodeCreate) SetNillableOwnerUserID(v *string) *PairingCodeCreate {
+	if v != nil {
+		_c.SetOwnerUserID(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *PairingCodeCreate) SetCreatedAt(v time.Time) *PairingCodeCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -164,6 +192,14 @@ func (_c *PairingCodeCreate) createSpec() (*PairingCode, *sqlgraph.CreateSpec) {
 		_spec.SetField(pairingcode.FieldCodeHash, field.TypeString, value)
 		_node.CodeHash = value
 	}
+	if value, ok := _c.mutation.CreatedByUserID(); ok {
+		_spec.SetField(pairingcode.FieldCreatedByUserID, field.TypeString, value)
+		_node.CreatedByUserID = value
+	}
+	if value, ok := _c.mutation.OwnerUserID(); ok {
+		_spec.SetField(pairingcode.FieldOwnerUserID, field.TypeString, value)
+		_node.OwnerUserID = value
+	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(pairingcode.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
@@ -293,6 +329,12 @@ func (u *PairingCodeUpsertOne) UpdateNewValues() *PairingCodeUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		if _, exists := u.create.mutation.CodeHash(); exists {
 			s.SetIgnore(pairingcode.FieldCodeHash)
+		}
+		if _, exists := u.create.mutation.CreatedByUserID(); exists {
+			s.SetIgnore(pairingcode.FieldCreatedByUserID)
+		}
+		if _, exists := u.create.mutation.OwnerUserID(); exists {
+			s.SetIgnore(pairingcode.FieldOwnerUserID)
 		}
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(pairingcode.FieldCreatedAt)
@@ -562,6 +604,12 @@ func (u *PairingCodeUpsertBulk) UpdateNewValues() *PairingCodeUpsertBulk {
 		for _, b := range u.create.builders {
 			if _, exists := b.mutation.CodeHash(); exists {
 				s.SetIgnore(pairingcode.FieldCodeHash)
+			}
+			if _, exists := b.mutation.CreatedByUserID(); exists {
+				s.SetIgnore(pairingcode.FieldCreatedByUserID)
+			}
+			if _, exists := b.mutation.OwnerUserID(); exists {
+				s.SetIgnore(pairingcode.FieldOwnerUserID)
 			}
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(pairingcode.FieldCreatedAt)

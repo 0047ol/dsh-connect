@@ -55,7 +55,7 @@ func TestRetiredExpertPromptDurableReplayAndConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := nowUTC()
-			record := store.IdempotencyRecord{RequestID: request.RequestID, Method: protocol.MethodSessionExpertPrompt, DeviceID: connector.deviceID, RequestHash: hashRequest(protocol.MethodSessionExpertPrompt, connector.deviceID, raw), Result: tc.result, Error: tc.commandError, CreatedAt: now, CompletedAt: now}
+			record := store.IdempotencyRecord{RequestID: request.RequestID, ActorUserID: phone.User.ID, Method: protocol.MethodSessionExpertPrompt, DeviceID: connector.deviceID, RequestHash: hashRequest(protocol.MethodSessionExpertPrompt, connector.deviceID, raw), Result: tc.result, Error: tc.commandError, CreatedAt: now, CompletedAt: now}
 			if err := environment.server.store.CompleteIdempotency(context.Background(), record); err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestRetiredExpertPromptDurableReplayAndConflict(t *testing.T) {
 			changed.Text = "different content"
 			status, body := testRequest(t, http.MethodPost, path, phone.AccessToken, changed)
 			assertErrorResponse(t, status, body, http.StatusConflict, protocol.CodeIdempotencyConflict)
-			persisted, found, err := environment.server.store.Idempotency(context.Background(), request.RequestID)
+			persisted, found, err := environment.server.store.IdempotencyForActor(context.Background(), phone.User.ID, request.RequestID)
 			if err != nil || !found || (tc.wantCode == protocol.CodeOutcomeUnknown && (persisted.Error == nil || persisted.Error.Code != protocol.CodeOutcomeUnknown)) {
 				t.Fatalf("durable outcome changed: %+v found=%t err=%v", persisted, found, err)
 			}

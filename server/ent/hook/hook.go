@@ -153,6 +153,18 @@ func (f MobilePairingCodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MobilePairingCodeMutation", m)
 }
 
+// The MobileWorkspacePreferenceFunc type is an adapter to allow the use of ordinary
+// function as MobileWorkspacePreference mutator.
+type MobileWorkspacePreferenceFunc func(context.Context, *ent.MobileWorkspacePreferenceMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MobileWorkspacePreferenceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MobileWorkspacePreferenceMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MobileWorkspacePreferenceMutation", m)
+}
+
 // The PairingCodeFunc type is an adapter to allow the use of ordinary
 // function as PairingCode mutator.
 type PairingCodeFunc func(context.Context, *ent.PairingCodeMutation) (ent.Value, error)

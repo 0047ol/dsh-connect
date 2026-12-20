@@ -220,6 +220,37 @@ test('Desktop panel can still change its own grants after pairing', async () => 
   assert.match(source, /pair\.updateGrants/);
 });
 
+test('First pairing uses plain-language control levels without weakening explicit desktop grants', async () => {
+  const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  assert.match(source, /const \[selected, setSelected\] = useState<string\[\]>\(\[\]\)/);
+  assert.match(source, /useState<Record<ConnectorScope, boolean>>\(\{ read: true, prompt: true, approve: false, cancel: true, speech: false \}\)/);
+
+  const selectAccessLevel = source.split('const selectAccessLevel =')[1]?.split('// The post-pairing editor')[0];
+  assert.ok(selectAccessLevel, 'first-pairing access-level handler must exist');
+  assert.match(selectAccessLevel, /read: true/);
+  assert.equal(selectAccessLevel.split("prompt: level === 'control'").length - 1, 1);
+  assert.equal(selectAccessLevel.split("cancel: level === 'control'").length - 1, 1);
+  assert.doesNotMatch(selectAccessLevel, /approve: true|speech: true/);
+
+  const challenge = source.split('} else if (status.challenge) {')[1]?.split('      } else {')[0];
+  assert.ok(challenge, 'first-pairing challenge panel must exist');
+  for (const token of [
+    "pairingControl: '查看并推进'", "pairingReadOnly: '仅查看'", "pairingApprove: '允许远程审批'",
+    "pairingControl: 'View and control'", "pairingReadOnly: 'View only'", "pairingApprove: 'Allow remote approvals'",
+  ]) {
+    assert.ok(source.includes(token), `missing localized pairing copy: ${token}`);
+  }
+  assert.match(challenge, /role: 'radiogroup'/);
+  assert.match(challenge, /onChange: \(\) => selectAccessLevel\('control'\)/);
+  assert.match(challenge, /onChange: \(\) => selectAccessLevel\('read'\)/);
+  assert.match(challenge, /onChange: \(\) => toggleScope\('approve'\)/);
+  assert.match(challenge, /challenge\.ownerAccount/);
+  assert.match(source, /setSelected\(\[\]\);\s+setScopes\(\{ read: true, prompt: true, approve: false, cancel: true, speech: false \}\)/);
+  assert.doesNotMatch(challenge, /SCOPE_OPTIONS\.map/);
+  assert.doesNotMatch(challenge, /setSelected\(workspaces|selectAllWorkspaces/);
+  assert.match(source, /call\(ctx, 'pair\.authorize', \{ workspaces: grants, scopes: actions \}\)/);
+});
+
 test('Desktop panel no longer exposes per-phone access management', async () => {
   const [clientSource, hostSource, runtimeSource] = await Promise.all([
     readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),

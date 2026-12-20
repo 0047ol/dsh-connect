@@ -75,6 +75,22 @@ export type MobileAccessOverview = {
   desktops: MobileDesktopAccess[];
 };
 
+/** A desktop owned by the signed-in user, independent of workspace visibility. */
+export type MobileOwnedDevice = {
+  deviceId: string;
+  deviceName: string;
+  connectorVersion: string;
+  status: string;
+  online: boolean;
+  lastSeenAt?: string;
+  visibleWorkspaceCount: number;
+  totalWorkspaceCount: number;
+};
+
+export type MobileOwnedDeviceList = {
+  devices: MobileOwnedDevice[];
+};
+
 export type MobileWorkspaceView = {
   deviceId: string;
   deviceName: string;

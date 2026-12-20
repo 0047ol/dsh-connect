@@ -225,6 +225,11 @@
         "deviceName": {"type": "string", "minLength": 1, "maxLength": 256},
         "fingerprint": {"type": "string", "minLength": 1},
         "connectorVersion": {"type": "string"},
+        "ownerUserId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional owning account; legacy unowned devices omit this field."
+        },
         "status": {
           "type": "string",
           "enum": ["waiting_desktop_authorization", "online", "offline", "revoked"]

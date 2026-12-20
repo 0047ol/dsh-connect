@@ -29,6 +29,7 @@ export interface WorkspaceInfo {
 export interface PublicChallenge {
   readonly deviceId: string;
   readonly fingerprint: string;
+  readonly ownerAccount?: string;
   readonly expiresAt?: string;
 }
 
