@@ -676,6 +676,19 @@ window.__ModuleLoader__.load({
         error && h('p', { role: 'alert' }, error));
     }
 
+    /** Only for informational expert indicators, not approval or transport polling. */
+    function pollVisibleExpert(refresh: () => void, interval: number): Disposable {
+      const doc = typeof document === 'undefined' ? undefined : document;
+      const run = (): void => { if (!doc?.hidden) refresh(); };
+      run();
+      const timer = setInterval(run, interval);
+      doc?.addEventListener('visibilitychange', run);
+      return () => {
+        clearInterval(timer);
+        doc?.removeEventListener('visibilitychange', run);
+      };
+    }
+
     /** Refusal reasons this build can explain; any other reason reads as an unavailable expert. */
     const KNOWN_REJECTIONS: readonly string[] = ['legacy', 'malformed', 'ambiguous', 'unavailable', 'not-injected'];
 
@@ -696,9 +709,8 @@ window.__ModuleLoader__.load({
           } catch { /* An unreadable status never invents a refusal; the last answer stands. */ }
           finally { polling = false; }
         };
-        void load();
-        const poll = setInterval(() => void load(), 3_000);
-        return () => { active = false; clearInterval(poll); };
+        const stop = pollVisibleExpert(() => void load(), 3_000);
+        return () => { active = false; stop(); };
       }, [ctx, sessionId]);
       const current = rejection?.sessionId === sessionId ? rejection : null;
       if (current === null || (dismissed?.sessionId === sessionId && dismissed.at === current.at)) return null;
@@ -1268,9 +1280,8 @@ window.__ModuleLoader__.load({
             .then((result) => { if (active && requestSeq === seq) setProjection(result); })
             .catch(() => { if (active && requestSeq === seq) setProjection('unavailable'); });
         };
-        refresh();
-        const timer = setInterval(refresh, 4_000);
-        return () => { active = false; clearInterval(timer); };
+        const stop = pollVisibleExpert(refresh, 4_000);
+        return () => { active = false; stop(); };
       }, [ctx, sessionId]);
       if (!projection) return h('div', { className: 'dsc-session-dock-axis' },
         h('div', { className: 'dsc-expert-warning', role: 'status' }, t('expertStatusChecking')));

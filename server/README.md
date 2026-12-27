@@ -1,5 +1,7 @@
 # DSH Connect Server
 
+Windows 独立构建包含 Go 的 IANA 时区后备数据，运行机器无需安装 Go SDK 即可使用地区时区。更换时区数据库版本时请用更新的 Go 工具链重新构建。
+
 单实例 Go 中继 Server。它只通过 Connector 调用 `session.*` 方法并中继事件，**不读取 DSH 文件、不直接调用 DSH Service，也不保存会话正文**。
 
 持久层为 **PostgreSQL 18（默认）或 SQLite + ent ORM**：配对码、设备凭据 hash、create/普通 prompt/model.select 幂等结果、旧专家 requestId 与发布/审核历史（仅保留兼容读取和审计，不再允许新写入）、管理账号与浏览器会话、手机登录设备与移动令牌、用户访问策略。所有密钥只以 SHA-256 存储。两种数据库共用同一套 ent schema 和 Store 业务代码，由 `DSH_CONNECT_DATABASE_URL` 的 scheme 选择。

@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+test('expert indicators suspend in background, resume immediately and clean up', async () => {
+  const client = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
+  const source = client.match(/function pollVisibleExpert\([^)]*\) \{[\s\S]*?\n\s*\}(?=\s*\/\*\* Refusal reasons|\s*const KNOWN_REJECTIONS)/)?.[0];
+  assert.ok(source);
+  const doc = Object.assign(new EventTarget(), { hidden: true });
+  let tick: (() => void) | undefined;
+  let calls = 0;
+  const stop = runInNewContext(`${source}\npollVisibleExpert(refresh, 3000)`, {
+    document: doc, refresh: () => calls++,
+    setInterval(fn: () => void) { tick = fn; return 1; },
+    clearInterval() { tick = undefined; },
+  }) as () => void;
+  assert.ok(tick);
+  tick(); assert.equal(calls, 0);
+  doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange')); assert.equal(calls, 1);
+  tick(); assert.equal(calls, 2);
+  doc.hidden = true; tick(); assert.equal(calls, 2);
+  stop(); assert.equal(tick, undefined);
+  doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange')); assert.equal(calls, 2);
+});
 
 test('generated expert dialog inserts a short semantic chip with revision-bound slash serialization', async () => {
   const [client, host] = await Promise.all([
