@@ -15,7 +15,6 @@ import type {
   HostMessageFeedbackItem,
   HostMessageFeedbackService,
   HostQueueItem,
-  HostWorkspace,
   ModelSelection,
   RuntimeHostContext,
   SessionCreateRequest,
@@ -30,19 +29,25 @@ import { FileStateStore } from '../src/lib/file-state-store.js';
 import { ConnectorRuntime } from '../src/lib/runtime.js';
 import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 import type { GeneratedExpertService, GeneratedExpertSummary } from '../src/lib/host-session-adapter.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const root = resolve(pluginDir, '../..');
-const serverDir = join(root, 'server');
-const databaseDialect = process.env.DSH_CONNECT_TEST_DATABASE_DIALECT ?? 'postgres';
-if (databaseDialect !== 'postgres' && databaseDialect !== 'sqlite') {
-  throw new Error('DSH_CONNECT_TEST_DATABASE_DIALECT must be postgres or sqlite');
+const serverDir = join(root, 'server-rs');
+// Only an E2E-specific URL may reuse an existing database. Ambient development
+// settings must never make this suite read or write the developer's database.
+const configuredDatabaseURL = process.env.DSH_CONNECT_E2E_DATABASE_URL ?? '';
+if (configuredDatabaseURL && !/^postgres(?:ql)?:\/\//.test(configuredDatabaseURL)) {
+  throw new Error('DSH_CONNECT_E2E_DATABASE_URL must be a PostgreSQL URL');
 }
-const configuredDatabaseURL = process.env.DSH_CONNECT_E2E_DATABASE_URL ?? process.env.DSH_CONNECT_DATABASE_URL ?? '';
 const temp = await mkdtemp(join(tmpdir(), 'dsh-connect-e2e-'));
-const databaseURL = databaseDialect === 'sqlite'
-  ? `sqlite://${join(temp, 'server.db')}`
-  : /^postgres(?:ql)?:\/\//.test(configuredDatabaseURL) ? configuredDatabaseURL : '';
+let databaseURL = /^postgres(?:ql)?:\/\//.test(configuredDatabaseURL) ? configuredDatabaseURL : '';
+let postgresContainer = '';
+if (!databaseURL) {
+  const started = await startTemporaryPostgres();
+  databaseURL = started.dsn;
+  postgresContainer = started.name;
+}
 const port = await availablePort();
 const serverUrl = `http://127.0.0.1:${port}`;
 const token = 'e2e-bootstrap-token-that-is-not-for-production';
@@ -58,7 +63,12 @@ const mobileFeedbackDeleteRequestId = `mobile-feedback-delete-e2e-${Date.now()}-
 const generatedExpertRevision = 'c'.repeat(64);
 const generatedExpertRequestId = `mobile-generated-expert-e2e-${Date.now()}-${process.pid}`;
 const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
-const binary = join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
+// A prebuilt Rust Server can be selected without changing protocol assertions.
+const configuredServerBinary = process.env.DSH_CONNECT_E2E_SERVER_BINARY ?? '';
+const binary = configuredServerBinary
+  ? resolve(root, configuredServerBinary)
+  : join(serverDir, 'target', 'debug', process.platform === 'win32' ? 'dsh-connect-server.exe' : 'dsh-connect-server');
+const serverConfigPath = join(temp, 'server.toml');
 let server: ChildProcess | null = null;
 let runtime: ConnectorRuntime | null = null;
 let personalRuntime: ConnectorRuntime | null = null;
@@ -92,28 +102,27 @@ interface MobileFeedbackItem {
 
 async function main(): Promise<void> {
   try {
-    execFileSync('go', ['-C', serverDir, 'build', '-o', binary, './cmd/server'], {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        GOCACHE: join(root, '.tmp', 'go-build'),
-        GOMODCACHE: join(root, '.tmp', 'go-mod'),
-      },
-    });
-    server = spawn(binary, [], {
-      env: {
-        ...process.env,
-        DSH_CONNECT_BOOTSTRAP_TOKEN: token,
-        DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL: 'e2e-owner@example.com',
-        DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD: 'e2e-owner-password-not-for-production',
-        DSH_CONNECT_BOOTSTRAP_OWNER_NAME: 'E2E Owner',
-        DSH_CONNECT_DATABASE_URL: databaseURL,
-        DSH_CONNECT_LISTEN_ADDR: `127.0.0.1:${port}`,
-        DSH_CONNECT_SERVER_URL: serverUrl,
-        DSH_CONNECT_ATTACHMENT_DIR: join(temp, 'attachments'),
-        DSH_CONNECT_ATTACHMENTS: 'readwrite',
-      },
-    });
+    if (!configuredServerBinary) {
+      execFileSync('cargo', ['build', '--locked', '-p', 'dsh-connect-server'], {
+        cwd: serverDir,
+        stdio: 'inherit',
+      });
+    }
+    await writeFile(serverConfigPath, [
+      `bootstrap_token = ${JSON.stringify(token)}`,
+      `database_url = ${JSON.stringify(databaseURL)}`,
+      `listen_addr = ${JSON.stringify(`127.0.0.1:${port}`)}`,
+      `server_url = ${JSON.stringify(serverUrl)}`,
+      'api_enabled = true',
+      'run_migrations = true',
+      'attachments_mode = "readwrite"',
+      `attachment_dir = ${JSON.stringify(join(temp, 'attachments'))}`,
+      'owner_email = "e2e-owner@example.com"',
+      'owner_password = "e2e-owner-password-not-for-production"',
+      'owner_name = "E2E Owner"',
+      '',
+    ].join('\n'));
+    server = spawn(binary, ['--config', serverConfigPath], { env: { ...process.env } });
     server.stdout?.on('data', (data: Buffer) => serverLog.push(data.toString()));
     server.stderr?.on('data', (data: Buffer) => serverLog.push(data.toString()));
     const pairing = await waitForServer();
@@ -185,8 +194,6 @@ async function main(): Promise<void> {
     }
     await authorizing;
     const pairingLogs = serverLog.join('');
-    assert.match(pairingLogs, /connector pair\.authorize received/);
-    assert.match(pairingLogs, /connector pair\.authorize completed/);
     assert.equal(pairingLogs.includes(pairing.code), false, 'server logs must not contain the pairing code');
     assert.ok(listed, 'session.list must complete after pairing');
     assert.equal(listed.sessions[0]?.sessionId, existingSessionId);
@@ -286,18 +293,7 @@ async function main(): Promise<void> {
     assert.ok(desktopAccess.availableScopes.includes('prompt'));
     assert.ok(desktopAccess.availableScopes.includes('approve'));
 
-    // Retired legacy Expert calls never fall back to ordinary session.prompt.
     const priorOrdinaryPrompts = host.promptCalls;
-    await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
-      /method_not_supported/);
-    const retiredBody = {
-      requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
-      expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
-    };
-    const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
-    await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
-      /method_not_supported/);
-    assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
 
     // Mobile selects a local AI-created expert by exact name/revision; the
     // Connector builds the command and Host admission still sees the raw token.
@@ -492,6 +488,44 @@ async function main(): Promise<void> {
     assert.equal(declared?.state, 'known');
     assert.ok(declared, 'present file must be projected into the mobile transcript');
 
+    type MobileSync = {
+      readonly mode: 'snapshot' | 'delta';
+      readonly messages: readonly { readonly role: string }[];
+      readonly throughSeq: number;
+      readonly hasMore: boolean;
+      readonly projectionVersion: number;
+      readonly historyHasMore?: boolean;
+    };
+    const syncSnapshot = await mobileRequest<MobileSync>(
+      `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken,
+    );
+    assert.equal(syncSnapshot.mode, 'snapshot');
+    assert.equal(syncSnapshot.throughSeq, 5);
+    assert.equal(syncSnapshot.hasMore, false);
+    assert.equal(syncSnapshot.projectionVersion, 1);
+    assert.deepEqual(syncSnapshot.messages.map((message) => message.role), ['user', 'assistant']);
+    assert.equal(syncSnapshot.historyHasMore ?? false, false);
+    for (const afterSeq of [4, 5, 100]) {
+      const delta = await mobileRequest<MobileSync>(
+        `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&afterSeq=${afterSeq}`,
+        phone.accessToken,
+      );
+      assert.equal(delta.mode, 'delta');
+      assert.equal(delta.throughSeq, 5, 'an empty delta or future-cursor repair must use the authoritative Host cut');
+      assert.deepEqual(delta.messages, []);
+      assert.equal(delta.hasMore, false);
+    }
+    const invalidSync = await fetch(
+      `${serverUrl}/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&afterSeq=-1`,
+      { headers: { Authorization: `Bearer ${phone.accessToken}` } },
+    );
+    assert.equal(invalidSync.status, 400);
+    const unknownSync = await fetch(
+      `${serverUrl}/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&cursor=unexpected`,
+      { headers: { Authorization: `Bearer ${phone.accessToken}` } },
+    );
+    assert.equal(unknownSync.status, 400);
+
     // Message feedback is relayed through the controlled Host service. Server checks
     // the mobile prompt grant; Connector enforces real workspaceRegistry ownership.
     const feedbackListUrl = `/v1/mobile/sessions/${existingSessionId}/feedback?deviceId=${deviceId}&workspaceId=ws-1`;
@@ -583,18 +617,14 @@ async function main(): Promise<void> {
     assert.equal(host.feedbackDeleteCalls, 2, 'cache-loss delete retry reaches Host once and remains absent');
     assert.deepEqual((await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken)).items, []);
 
-    // Re-reading the transcript after Connector reconstruction restores its
-    // in-memory attachment declarations before the existing download test.
-    const recoveredTranscript = await mobileRequest<{
-      readonly messages: readonly { readonly attachments?: readonly { readonly attachmentId: string }[] }[];
-    }>(`/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken);
-    assert.equal(recoveredTranscript.messages[1]?.attachments?.[0]?.attachmentId, declared.attachmentId);
-
     const mobileEvents = new EventClient(
       `${serverUrl.replace('http:', 'ws:')}/v1/mobile/events/ws?deviceId=${deviceId}&workspaceId=ws-1&sessionId=${existingSessionId}`,
       phone.accessToken,
     );
     await mobileEvents.open();
+    // WS upgrade only acknowledges HTTP 101; wait for follow.result so Host follow
+    // and snapshot baseline exist before model.select emits live events.
+    await mobileEvents.waitFor((message) => message.type === 'follow.result');
 
     const modelUrl = `/v1/mobile/sessions/${existingSessionId}/model?deviceId=${deviceId}&workspaceId=ws-1`;
     const initialCatalog = await mobileRequest<ModelCatalogResponse>(modelUrl, phone.accessToken);
@@ -875,6 +905,10 @@ async function main(): Promise<void> {
       `/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${personalDeviceId}&workspaceId=ws-1`,
       personalPhone.accessToken,
     ), /403 forbidden/, 'hidden workspace direct transcript must fail closed');
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${personalDeviceId}&workspaceId=ws-1`,
+      personalPhone.accessToken,
+    ), /403 forbidden/, 'hidden workspace direct session sync must fail closed');
     const ownedAfterHide = await mobileRequest<OwnedDevices>('/v1/mobile/devices', personalPhone.accessToken);
     assert.equal(ownedAfterHide.devices.length, 1, 'hiding every workspace must retain the owned device');
     assert.equal(ownedAfterHide.devices[0]?.deviceId, personalDeviceId);
@@ -959,7 +993,7 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({
       ok: true,
       coverage: [
-        'pair.start/challenge/authorize/complete + redacted stage logs',
+        'pair.start/challenge/authorize/complete + logs do not expose the pairing code',
         'session.list/create/page/prompt/follow/unfollow/cancel',
         'immediate command after pair.complete',
         'durable events and assistant stream',
@@ -970,10 +1004,10 @@ async function main(): Promise<void> {
         'mobile model catalog + Session-only selection + model/selection event',
         'mobile generated expert directory + exact-revision prompt + replay and changed-revision rejection',
         'device token reconnect',
-        'retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback',
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
+        'mobile session.sync snapshot + empty delta + future-cursor repair + visibility fail-closed',
         'generated expert display projection preserves raw mobile transcript text',
         'personal Web pairing → independent owned Connector/device without AccessPolicy creation',
         'personal owner directory/access + unrelated-user isolation',
@@ -1012,6 +1046,10 @@ async function main(): Promise<void> {
       server.kill('SIGTERM');
       await Promise.race([new Promise((resolveExit) => server?.once('exit', resolveExit)), delay(3_000)]);
       if (server.exitCode === null) server.kill('SIGKILL');
+    }
+    if (postgresContainer) {
+      try { execFileSync('docker', ['rm', '-f', postgresContainer], { stdio: 'ignore' }); }
+      catch (error) { serverLog.push(`PostgreSQL E2E container cleanup failed: ${String(error)}\n`); }
     }
     await rm(temp, { recursive: true, force: true });
   }
@@ -1140,10 +1178,10 @@ interface HostFixture {
 }
 
 function createHost(workspaceRoot: string, attachmentPath: string, attachmentBytes: Uint8Array): HostFixture {
-  const workspaces: HostWorkspace[] = [{
+  const workspaces = [fixtureWorkspace({
     id: 'ws-1', path: workspaceRoot, title: 'E2E Workspace', sessionIds: [existingSessionId],
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-  }];
+  })];
   const follows = new Map<string, FollowQueue>();
   const defaultModel: ModelSelection = { provider: 'deepseek', model: 'deepseek-chat' };
   const interactionListeners = new Map<string, (...args: never[]) => unknown>();
@@ -1279,13 +1317,20 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
           return selection;
         },
       },
-      workspaceRegistry: { list: () => workspaces },
+      workspaceRegistry: fixtureWorkspaceRegistry(workspaces),
       workspaceFiles: {
-        async readBytes(scope, path, options, signal) {
+        async scopeOf(sessionId) {
+          assert.equal(sessionId, existingSessionId);
+          return { sessionId, roots: [{ host: { kind: 'local' as const }, rootDir: workspaceRoot }] };
+        },
+        async readBytes(scope, location, options, signal) {
           host.attachmentReads += 1;
           try {
-            assert.deepEqual(scope, { sessionId: existingSessionId, workspaceRoot });
-            assert.equal(path, await realpath(attachmentPath));
+            assert.deepEqual(scope, {
+              sessionId: existingSessionId,
+              roots: [{ host: { kind: 'local' }, rootDir: workspaceRoot }],
+            });
+            assert.deepEqual(location, { path: await realpath(attachmentPath) });
             assert.equal(signal.aborted, false);
             // Match DSH 0.2.2-rc.5: one ranged window is 2 MiB, while a complete file
             // may be 32 MiB. This catches an invalid 20 MiB window request.
@@ -1301,8 +1346,8 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
             throw error;
           }
         },
-        async stat(_scope, path) {
-          return { absolutePath: path, version: '1', bytes: attachmentBytes.byteLength };
+        async stat(_scope, location) {
+          return { absolutePath: location.path, version: '1', bytes: attachmentBytes.byteLength };
         },
       },
       fileUploads: {
@@ -1493,6 +1538,36 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, description:
     await delay(50);
   }
   throw new Error(`Timed out waiting for ${description}`);
+}
+
+async function startTemporaryPostgres(): Promise<{ readonly name: string; readonly dsn: string }> {
+  const requestedPort = process.env.DSH_CONNECT_E2E_PG_PORT ?? '';
+  if (requestedPort && (!/^\d+$/.test(requestedPort) || Number(requestedPort) < 1 || Number(requestedPort) > 65_535)) {
+    throw new Error('DSH_CONNECT_E2E_PG_PORT must be a valid TCP port');
+  }
+  const port = requestedPort ? Number(requestedPort) : await availablePort();
+  const name = `dsh-connect-e2e-${process.pid}-${Date.now()}`;
+  const image = process.env.DSH_CONNECT_TEST_PG_IMAGE ?? 'docker.m.daocloud.io/library/postgres:18';
+  try {
+    execFileSync('docker', [
+      'run', '-d', '--rm', '--name', name,
+      '-e', 'POSTGRES_USER=dsh', '-e', 'POSTGRES_PASSWORD=dsh', '-e', 'POSTGRES_DB=postgres',
+      '-p', `127.0.0.1:${port}:5432`, image,
+    ], { stdio: 'inherit' });
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      try {
+        execFileSync('docker', ['exec', name, 'pg_isready', '-U', 'dsh', '-d', 'postgres'], { stdio: 'ignore' });
+        console.log(`PostgreSQL E2E uses isolated container ${name} on 127.0.0.1:${port}`);
+        return { name, dsn: `postgres://dsh:dsh@127.0.0.1:${port}/postgres?sslmode=disable` };
+      } catch {
+        await delay(250);
+      }
+    }
+    throw new Error(`PostgreSQL container ${name} did not become ready within 60 seconds`);
+  } catch (error) {
+    try { execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore' }); } catch { /* Best-effort cleanup. */ }
+    throw error;
+  }
 }
 
 function availablePort(): Promise<number> {

@@ -33,6 +33,8 @@ tags:
     description: Web Admin login sessions and current-operator identity.
   - name: admin
     description: Role-enforced Web Admin management APIs.
+  - name: invitations
+    description: Invitation-only account admission; activation creates an active member and grants no device or workspace access.
   - name: mobile
     description: Mobile user login, device identity, token rotation and administrative revocation.
   - name: mobileAccess
@@ -440,6 +442,177 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/system-metrics:
+    get:
+      tags: [admin]
+      operationId: getAdminSystemMetrics
+      summary: Read cached current-process resource metrics (Rust Server extension)
+      description: |
+        Available to owner and admin roles as well as the bootstrap token. Returns
+        the latest cached snapshot for the current Server process without probing
+        PostgreSQL or waiting for the next sample. `status` is `warming_up` if and
+        only if `cpuUsagePercent` is null (and `sampleWindowMs` is then also null);
+        `threadCount` may be null on platforms without thread counting without
+        changing `status`. CPU percentage is normalized by the sampler's `sysinfo`
+        visible logical CPU count (not container CPU quota); RSS is in bytes and
+        `sampledAt` is the sampler timestamp, never rewritten per request. All
+        responses carry `Cache-Control: no-store`. A plain-text HTTP 404 from an
+        older Server means this extension is unsupported. Tokens, credentials,
+        database URLs, command lines, environment variables, and local paths are
+        never returned.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: "Latest cached process metrics snapshot (`ok` or `warming_up`); bare JSON object with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminSystemMetrics}
+              examples:
+                ok:
+                  summary: Normalized CPU window available.
+                  value:
+                    status: ok
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    sampleWindowMs: 5003
+                    processStartedAt: "2026-12-21T00:16:42Z"
+                    uptimeSeconds: 533846
+                    cpuUsagePercent: 3.8
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90602291
+                    threadCount: 16
+                warmingUp:
+                  summary: First CPU window not yet formed; other metrics are real values.
+                  value:
+                    status: warming_up
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    sampleWindowMs: null
+                    processStartedAt: "2026-12-27T04:34:03Z"
+                    uptimeSeconds: 5
+                    cpuUsagePercent: null
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90177536
+                    threadCount: 16
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503":
+          description: "Latest sample failed, sampler task terminated or is shutting down, or the last accepted snapshot is older than 15 seconds on the server monotonic clock. `Cache-Control: no-store` is set."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+              example:
+                v: 1
+                error:
+                  code: metrics_unavailable
+                  message: process metrics are temporarily unavailable
+                  retryable: true
+  /v1/admin/preview-worker/metrics:
+    get:
+      tags: [admin]
+      operationId: getAdminPreviewWorkerMetrics
+      summary: Read aggregated Preview Worker metrics and job counts (Rust Server extension)
+      description: |
+        Rust Server extension only, mounted when `api_enabled=true`; Go Server and
+        health-only Rust Server do not mount this route and return a route-level
+        `text/plain` HTTP 404 (clients treat that 404 as unsupported and stop
+        automatic polling). Available to `owner` and `admin` roles (so Auditor and
+        Member receive 403) and to the bootstrap token; missing, wrong, Mobile
+        access, or Connector device tokens receive 401. Admin authentication runs
+        before any upstream call.
+
+        Server reads the configured Worker's internal `GET /internal/metrics` with
+        the Worker Bearer token, no proxy, no redirects, a 2 second total timeout,
+        and a 64 KiB response cap (never the 90 second conversion budget). 200 is a
+        bare JSON discriminated union (`oneOf`) of three strict branches:
+        - Full `PreviewWorkerMetrics`: `status` is `warming_up` iff `cpuUsagePercent`
+          is null (and `sampleWindowMs` is null); `uptimeSeconds` is derived from
+          `sampledAt - processStartedAt`; `activeJobs <= maxConcurrency` and
+          `maxConcurrency >= 1` are validated at runtime.
+        - `{"status":"not_configured"}` when no Worker URL/token is configured (no
+          upstream HTTP request is sent; PDF passthrough preview still works).
+        - `{"status":"unsupported"}` when an authenticated Worker returns 404 for
+          `/internal/metrics` (older Worker without metrics extension).
+
+        CPU and RSS cover only the Worker main process, excluding LibreOffice
+        child processes; inspect `activeJobs` / `queuedJobs` for conversion load.
+        `activeJobs` counts jobs holding a slot (input write, conversion, result
+        read, cancel cleanup), `queuedJobs` counts validated jobs waiting for a
+        slot. Upstream 401/403, 5xx, timeout, connection failure, invalid JSON,
+        invariant violations, or bodies over 64 KiB all map to `503` with
+        `error.code = "preview_worker_metrics_unavailable"` and `retryable = true`
+        — upstream status codes and bodies are never passed through, so a Worker
+        401 never triggers Admin session logout. Worker metrics failures do not
+        affect Server metrics or database health. All responses carry
+        `Cache-Control: no-store` and never expose Worker URLs, tokens, paths, or
+        task content.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: "Bare JSON metrics union (`PreviewWorkerMetrics`, `not_configured`, or `unsupported`) with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetrics}
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetricsNotConfigured}
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetricsUnsupported}
+              examples:
+                ok:
+                  summary: Worker process metrics and slot counts available.
+                  value:
+                    status: ok
+                    workerVersion: "0.4.1"
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    processStartedAt: "2026-12-24T20:16:42Z"
+                    uptimeSeconds: 202646
+                    cpuUsagePercent: 6.4
+                    logicalCpuCount: 8
+                    memoryRssBytes: 134846669
+                    threadCount: 18
+                    sampleWindowMs: 5002
+                    activeJobs: 1
+                    queuedJobs: 0
+                    maxConcurrency: 2
+                warmingUp:
+                  summary: First CPU window not yet formed; other metrics are real values.
+                  value:
+                    status: warming_up
+                    workerVersion: "0.4.1"
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    processStartedAt: "2026-12-27T04:34:03Z"
+                    uptimeSeconds: 5
+                    cpuUsagePercent: null
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90177536
+                    threadCount: null
+                    sampleWindowMs: null
+                    activeJobs: 0
+                    queuedJobs: 0
+                    maxConcurrency: 2
+                notConfigured:
+                  summary: Worker URL/token not configured on Server (PDF passthrough unaffected).
+                  value:
+                    status: not_configured
+                unsupported:
+                  summary: Configured Worker returned 404 on internal metrics endpoint.
+                  value:
+                    status: unsupported
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503":
+          description: "Worker metrics temporarily unavailable (upstream 401/403, 5xx, timeout, connection error, invalid/inconsistent payload, or >64 KiB body). Upstream status/body is never passed through; `Cache-Control: no-store` is set."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+              example:
+                v: 1
+                error:
+                  code: preview_worker_metrics_unavailable
+                  message: preview Worker metrics are temporarily unavailable
+                  retryable: true
   /v1/admin/users:
     get:
       tags: [admin]
@@ -1038,6 +1211,290 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/invitations:
+    get:
+      tags: [admin, invitations]
+      operationId: listAdminInvitations
+      summary: List invitation lifecycle metadata
+      description: |
+        Available to owner, admin and auditor roles. Returns up to 200 records.
+        Plaintext invitation codes, code hashes, activation/session tokens and
+        password material are never returned. Bootstrap and Web Admin session
+        credentials are both accepted.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: Invitation projections without code, hash, token or password material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminInvitationListResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    post:
+      tags: [admin, invitations]
+      operationId: createAdminInvitation
+      summary: Create an invitation and return its plaintext code once
+      description: |
+        Available to owner and admin roles. The strictly decoded body accepts only
+        optional expiresInHours (1-720, default 168) and internalNote. The response
+        contains exactly invitation and code; this is the only Admin response that
+        contains the plaintext invitation code. Bootstrap and Web Admin session
+        credentials are both accepted.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminCreateInvitationRequest}
+      responses:
+        "201":
+          description: Invitation created; the plaintext code is returned only here.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminCreateInvitationResponse}
+        "400":
+          description: Invalid JSON, an unknown field, or an invalid lifetime/note (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/invitations/{invitationId}/revoke:
+    post:
+      tags: [admin, invitations]
+      operationId: revokeAdminInvitation
+      summary: Revoke an unredeemed invitation
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      description: |
+        Available to owner and admin roles. No request body is used. The response is
+        the same credential-free AdminInvitation projection used by list; no code,
+        hash, token or password is returned. Bootstrap and Web Admin session
+        credentials are both accepted.
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      responses:
+        "200":
+          description: Revoked invitation lifecycle metadata without credential material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminInvitation}
+        "400":
+          description: Invalid invitationId (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Invitation was already used, expired or revoked (`invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/validate:
+    post:
+      tags: [invitations]
+      operationId: validateInvitation
+      summary: Validate an invitation code for account admission
+      description: |
+        Public invitation-only admission endpoint. The body is strictly decoded and
+        rejects unknown fields. Validation consumes no invitation and grants no
+        account, device, workspace or scope access.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationValidateRequest}
+      responses:
+        "200":
+          description: Valid invitation identity and expiry; no invitation code or hash is returned.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationValidateResponse}
+        "400":
+          description: Malformed input, unknown fields, or an invalid code (`invalid_request`, `invitation_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Invitation is used, expired or revoked (`invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many invitation attempts (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/email-verifications:
+    post:
+      tags: [invitations]
+      operationId: createInvitationEmailVerification
+      summary: Send an email verification code for a valid invitation
+      description: |
+        Public endpoint with a strictly decoded body. The six-digit verification
+        code is sent only by email and is never included in this response. Email
+        delivery failure does not consume the invitation.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationCreateRequest}
+      responses:
+        "201":
+          description: Verification metadata and resend delay; no email code, activation token or password is returned.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationResponse}
+        "400":
+          description: Malformed input, unknown fields, or an unknown invitation (`invalid_request`, `invitation_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Invitation state or normalized email conflicts (`invitation_used`, `invitation_expired`, `invitation_revoked`, `conflict`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many verification emails (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503":
+          description: Email delivery is unconfigured or failed (`invitation_email_unavailable`, `invitation_email_failed`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+  /v1/invitations/email-verifications/{verificationId}/confirm:
+    post:
+      tags: [invitations]
+      operationId: confirmInvitationEmailVerification
+      summary: Confirm an email code and issue a short-lived activation token
+      description: |
+        Public endpoint with a strictly decoded body. The six-digit email code is
+        write-only. The plaintext activationToken is returned only by this response;
+        later activation and Admin projections never return it.
+      security: []
+      parameters:
+        - name: verificationId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationConfirmRequest}
+      responses:
+        "200":
+          description: Email confirmed and activation token issued.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationConfirmResponse}
+        "400":
+          description: Malformed input, unknown fields, or an invalid verification code (`invalid_request`, `email_verification_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Verification expired, or its invitation is no longer active (`email_verification_expired`, `invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many verification attempts (`rate_limited`; `email_verification_attempts_exceeded` has the same HTTP mapping).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/activate:
+    post:
+      tags: [invitations]
+      operationId: activateInvitation
+      summary: Atomically create an invited active member and Web Admin session
+      description: |
+        Public invitation-only admission endpoint. The body is strictly decoded and
+        rejects unknown fields such as role, invitationId, device ids or grants.
+        Activation always creates an active member; it never creates or authorizes
+        a desktop/mobile device and grants no workspace or scope. The password and
+        activation token are write-only. The response is AdminLoginResponse: 201
+        for initial activation, or 200 for an identical requestId recovery replay.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationActivateRequest}
+      responses:
+        "200":
+          description: Identical activation replay; returns AdminLoginResponse for the same account with a fresh Web session.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminLoginResponse}
+        "201":
+          description: Active member created; returns AdminLoginResponse without password or activation token material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminLoginResponse}
+        "400":
+          description: Malformed input, unknown fields, or missing/invalid activation input (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Invitation, activation, idempotency or email conflict (`invitation_used`, `invitation_expired`, `invitation_revoked`, `invitation_activation_invalid`, `invitation_activation_conflict`, `conflict`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many activation attempts (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/admin/mobile-devices:
     get:
       tags: [mobile]
@@ -1515,6 +1972,44 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/sync:
+    get:
+      tags: [mobileAccess]
+      operationId: syncMobileSession
+      summary: Sync session projection delta or snapshot pages
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace (same permission and post-RPC re-check rules as `/messages`). The Server relays the read-only `session.sync` command to that desktop's Connector; the Connector re-validates its desktop `read` grant and real session-to-workspace ownership. DSH Session Log via Connector remains the source of truth and Server never reads DSH files or persists session messages.
+
+        This additive route does not change `/messages` (`session.transcript`) or WebSocket follow/`assistant.stream` semantics. `afterSeq` is an optional non-negative safe integer (exclusive persistent log anchor; omit on first load or cold start). `limit` defaults to 100 (1..200). Response `messages` are complete projections to upsert by `(sessionId, seq)` ordered by persistent `seq` (which may be non-contiguous); `throughSeq` is the covered DSH log high-water mark (not `max(message.seq)`), so empty `messages` may still advance it. `assistant.stream` coordinates must never be mixed in. `mode=snapshot` is for first load, cold start, or when continuity from `afterSeq` cannot be proven; `mode=delta` is for proven-continuous catch-up from `afterSeq`. On `projectionVersion` change, the client must clear this session's cache and rebuild from snapshot. `hasMore` only means more forward delta pages remain; `historyCursor`/`historyHasMore` only serve loading older messages backward (for example via `/messages` `cursor`).
+
+        Clients that receive HTTP 404 from a legacy Server or `method_not_supported` from a legacy Connector (`method_not_found` normalized by Server, mapped to HTTP 502) fall back to `/messages` plus `/v1/mobile/events/ws`; see protocol/README.md.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+        - name: afterSeq
+          in: query
+          required: false
+          description: Exclusive persistent Session Log seq anchor (non-negative safe integer). Omit on first load or cold start; never an assistant.stream coordinate.
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 100}
+      responses:
+        "200":
+          description: Snapshot or proven-continuous delta projection page with DSH log throughSeq watermark and running state.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileSessionSyncResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/sessions/{sessionId}/feedback:
     get:
       tags: [mobileAccess]
@@ -1708,38 +2203,6 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "502":
           description: The legacy expert list is retired (`method_not_supported`).
-          content:
-            application/json:
-              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
-        "503": {$ref: "#/components/responses/DeviceOffline"}
-        "504": {$ref: "#/components/responses/CommandTimeout"}
-        "500": {$ref: "#/components/responses/InternalError"}
-  /v1/mobile/sessions/{sessionId}/expert:
-    get:
-      tags: [mobileAccess]
-      operationId: getMobileSessionExpert
-      summary: Read the legacy Session expert projection (read-only compatibility)
-      description: |
-        Requires an effective user-policy `read` scope for the device, workspace and
-        Session. Retired Expert history or unresolved requests return `status=unknown`
-        and must not be interpreted as permission to send an ordinary prompt.
-      security: [{mobileBearer: []}]
-      parameters:
-        - {$ref: "#/components/parameters/SessionId"}
-        - {$ref: "#/components/parameters/DeviceIdQuery"}
-        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
-      responses:
-        "200":
-          description: Current/pending expert references or explicit ordinary-assistant clear flags.
-          content:
-            application/json:
-              schema: {$ref: schemas/v1/expert.schema.json#/$defs/MobileSessionExpertResponse}
-        "400": {$ref: "#/components/responses/InvalidRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "502":
-          description: The Connector does not support Session expert state (`method_not_supported`).
           content:
             application/json:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
@@ -2241,8 +2704,9 @@ paths:
       summary: Pull the next one or two native PCM playback frames
       description: |
         Requires an effective user-policy and desktop `speech` scope and ownership
-        of the playback. This unary pull provides client-driven backpressure and
-        bounded responses instead of putting audio on Session events. `maxFrames`
+        of the playback. This unary pull provides bounded responses instead of putting
+        audio on Session events. A Server may prefetch serially into a bounded playback
+        buffer while preserving pull order, backpressure and request replay. `maxFrames`
         is optional and must be 1 or 2 (default 1). `requestId` identifies one pull:
         retry an uncertain pull with the identical body, and use a fresh requestId
         for the next distinct pull. Each response frame is canonical base64 raw
@@ -2454,7 +2918,7 @@ paths:
       security:
         - mobileBearer: []
       parameters:
-        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^att_[A-Za-z0-9_-]{8,64}$"}}
+        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^at[ut]_[A-Za-z0-9_-]{8,64}$"}}
       responses:
         "200":
           description: Attachment bytes.
@@ -2523,7 +2987,7 @@ paths:
       security:
         - mobileBearer: []
       parameters:
-        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^att_[A-Za-z0-9_-]{8,64}$"}}
+        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^at[ut]_[A-Za-z0-9_-]{8,64}$"}}
       responses:
         "200":
           description: PDF preview bytes.

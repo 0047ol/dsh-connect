@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Avatar, Button, Dropdown, Grid, Layout, Menu, Result, Space, Spin, Tag, Typography, theme } from 'antd';
 import {
@@ -6,6 +6,7 @@ import {
   CheckSquareOutlined,
   CloudServerOutlined,
   DashboardOutlined,
+  GiftOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -29,6 +30,8 @@ import appIcon from './assets/app-icon.png';
 // Route-level code splitting: the login screen stays in the entry chunk while
 // each authenticated page loads on demand.
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const InvitationsPage = lazy(() => import('./pages/InvitationsPage').then((m) => ({ default: m.InvitationsPage })));
+const ActivationPage = lazy(() => import('./pages/ActivationPage').then((m) => ({ default: m.ActivationPage })));
 const UsersPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })));
 const DevicesPage = lazy(() => import('./pages/DevicesPage').then((m) => ({ default: m.DevicesPage })));
 const MyDevicesPage = lazy(() => import('./pages/MyDevicesPage').then((m) => ({ default: m.MyDevicesPage })));
@@ -50,6 +53,7 @@ const NAV: ReadonlyArray<{ key: string; icon: ReactNode; label: string; roles?: 
   { key: '/running', icon: <MonitorOutlined />, label: '运行会话' },
   { key: '/approvals', icon: <CheckSquareOutlined />, label: '远程审批' },
   { key: '/users', icon: <TeamOutlined />, label: '用户与角色' },
+  { key: '/invitations', icon: <GiftOutlined />, label: '内测邀请' },
   { key: '/devices', icon: <CloudServerOutlined />, label: '设备管理' },
   { key: '/policies', icon: <SafetyCertificateOutlined />, label: '访问策略' },
   { key: '/audit', icon: <AuditOutlined />, label: '审计日志' },
@@ -58,7 +62,7 @@ const NAV: ReadonlyArray<{ key: string; icon: ReactNode; label: string; roles?: 
 
 const NAV_GROUPS = [
   { label: '工作台', keys: ['/overview', '/running', '/approvals'] },
-  { label: '资源与权限', keys: ['/users', '/devices', '/policies'] },
+  { label: '资源与权限', keys: ['/users', '/invitations', '/devices', '/policies'] },
   { label: '系统', keys: ['/audit', '/settings'] },
 ] as const;
 
@@ -71,12 +75,17 @@ export function App() {
   const { user, loading, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const contentRef = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const { token } = theme.useToken();
   const { dark, toggle: toggleTheme } = useAdminTheme();
   const screens = Grid.useBreakpoint();
   const narrow = !screens.md;
   const effectiveCollapsed = collapsed || narrow;
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [location.pathname]);
 
   if (loading) {
     return (
@@ -87,7 +96,14 @@ export function App() {
   }
 
   if (!user) {
-    return <LoginPage />;
+    return (
+      <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}><Text type="secondary">正在加载…</Text></div>}>
+        <Routes>
+          <Route path="/activate" element={<ActivationPage />} />
+          <Route path="*" element={<LoginPage />} />
+        </Routes>
+      </Suspense>
+    );
   }
 
   const canViewManagement = MANAGEMENT_ROLES.includes(user.role);
@@ -120,7 +136,7 @@ export function App() {
     );
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout className="admin-shell">
       <Sider
         className={`admin-sidebar${effectiveCollapsed ? ' admin-sidebar--collapsed' : ''}`}
         collapsible
@@ -168,12 +184,13 @@ export function App() {
         {canViewManagement && !effectiveCollapsed ? <div className="admin-sidebar-footer">DSH CONNECT · ADMIN</div> : null}
       </Sider>
 
-      <Layout>
+      <Layout className="admin-workspace">
         <Header
+          className="admin-header"
           style={{
             background: token.colorBgContainer,
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            paddingInline: 20,
+            paddingInline: narrow ? 12 : 20,
             display: 'flex',
             alignItems: 'center',
             gap: 12,
@@ -186,10 +203,10 @@ export function App() {
             aria-label={effectiveCollapsed ? '展开导航' : '收起导航'}
             onClick={() => setCollapsed(!effectiveCollapsed)}
           />
-          <Text strong style={{ fontSize: 16 }}>
+          <Text strong style={{ fontSize: 16, flexShrink: 0, whiteSpace: 'nowrap' }}>
             {navItems.find((item) => item.key === selected)?.label ?? '账号访问'}
           </Text>
-          <Space style={{ marginLeft: 'auto' }}>
+          <Space size={narrow ? 4 : 8} style={{ marginLeft: 'auto', flexShrink: 0 }}>
             <Button
               type="text"
               icon={dark ? <SunOutlined /> : <MoonOutlined />}
@@ -197,7 +214,7 @@ export function App() {
               title={dark ? '切换为浅色主题' : '切换为深色主题'}
               onClick={toggleTheme}
             />
-            <Tag color={roleColors[user.role]}>{roleLabels[user.role] ?? user.role}</Tag>
+            {narrow ? null : <Tag color={roleColors[user.role]}>{roleLabels[user.role] ?? user.role}</Tag>}
             <Dropdown
               menu={{
                 items: [{ key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true }],
@@ -208,12 +225,16 @@ export function App() {
             >
               <Space style={{ cursor: 'pointer' }}>
                 <Avatar size="small" icon={<UserOutlined />} />
-                <span>{user.displayName}</span>
+                {narrow ? null : <span>{user.displayName}</span>}
               </Space>
             </Dropdown>
           </Space>
         </Header>
-        <Content style={{ padding: narrow ? 16 : 24, background: token.colorBgLayout, overflow: 'auto' }}>
+        <Content
+          ref={contentRef}
+          className="admin-content"
+          style={{ padding: narrow ? 16 : 24, background: token.colorBgLayout }}
+        >
           <Suspense
             fallback={
               <div style={{ minHeight: 240, display: 'grid', placeItems: 'center' }}>
@@ -224,8 +245,10 @@ export function App() {
             <Routes>
               <Route path="/my/devices" element={<MyDevicesPage />} />
               <Route path="/my/mobile-devices" element={<MyMobileDevicesPage />} />
+              <Route path="/activate" element={<Navigate to={isMember ? '/my/devices?guide=first-device' : defaultRoute} replace />} />
               <Route path="/overview" element={guardManagementPage(<OverviewPage />)} />
               <Route path="/users" element={guardManagementPage(<UsersPage />)} />
+              <Route path="/invitations" element={guardManagementPage(<InvitationsPage />)} />
               <Route path="/devices" element={guardManagementPage(<DevicesPage />)} />
               <Route path="/policies" element={guardManagementPage(<PoliciesPage />)} />
               <Route path="/running" element={guardManagementPage(<RunningPage />)} />

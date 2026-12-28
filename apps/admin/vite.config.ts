@@ -1,14 +1,14 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// The dev server proxies /v1 to the Go server so the browser sees a single
+// The dev server proxies /v1 to the Rust Server so the browser sees a single
 // origin and no CORS preflight is needed during local development.
 const target = process.env.DSH_CONNECT_SERVER_URL ?? 'http://127.0.0.1:8787';
 
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    port: 5175,
     strictPort: true,
     proxy: {
       '/v1': {

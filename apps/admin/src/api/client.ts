@@ -161,6 +161,50 @@ export interface AdminSettings {
   generatedAt: string;
 }
 
+/** Read-only process resource snapshot from GET /v1/admin/system-metrics (Rust-only extension). */
+export interface AdminSystemMetrics {
+  status: 'ok' | 'warming_up';
+  sampledAt: string;
+  sampleWindowMs: number | null;
+  processStartedAt: string;
+  uptimeSeconds: number;
+  cpuUsagePercent: number | null;
+  logicalCpuCount: number;
+  memoryRssBytes: number;
+  threadCount: number | null;
+}
+
+/** Full Preview Worker process + job snapshot for GET /v1/admin/preview-worker/metrics. */
+export interface AdminPreviewWorkerMetrics {
+  status: 'ok' | 'warming_up';
+  workerVersion: string;
+  sampledAt: string;
+  processStartedAt: string;
+  uptimeSeconds: number;
+  cpuUsagePercent: number | null;
+  logicalCpuCount: number;
+  memoryRssBytes: number;
+  threadCount: number | null;
+  sampleWindowMs: number | null;
+  activeJobs: number;
+  queuedJobs: number;
+  maxConcurrency: number;
+}
+
+export interface AdminPreviewWorkerNotConfigured {
+  status: 'not_configured';
+}
+
+export interface AdminPreviewWorkerUnsupported {
+  status: 'unsupported';
+}
+
+/** Bare JSON discriminated union from GET /v1/admin/preview-worker/metrics. */
+export type AdminPreviewWorkerMetricsResponse =
+  | AdminPreviewWorkerMetrics
+  | AdminPreviewWorkerNotConfigured
+  | AdminPreviewWorkerUnsupported;
+
 export interface Overview {
   devices: Record<string, number>;
   users: Record<string, number>;
@@ -179,6 +223,56 @@ export interface LoginResponse {
   token: string;
   expiresAt: string;
   user: AdminUser;
+}
+
+export type InvitationStatus = 'active' | 'redeemed' | 'expired' | 'revoked';
+
+export interface Invitation {
+  invitationId: string;
+  codeSuffix: string;
+  status: InvitationStatus;
+  createdBy: string;
+  internalNote?: string;
+  createdAt: string;
+  expiresAt: string;
+  redeemedAt?: string;
+  redeemedBy?: { id: string; email: string; displayName: string };
+  revokedBy?: string;
+  revokedAt?: string;
+}
+
+export interface CreatedInvitation {
+  invitation: Invitation;
+  code: string;
+}
+
+export interface InvitationValidation {
+  invitationId: string;
+  expiresAt: string;
+}
+
+export interface InvitationEmailVerification {
+  verificationId: string;
+  email: string;
+  expiresAt: string;
+  resendAfterSeconds: number;
+}
+
+export interface InvitationEmailConfirmation {
+  invitationId: string;
+  email: string;
+  activationToken: string;
+  expiresAt: string;
+}
+
+export interface ActivateInvitationInput {
+  requestId: string;
+  verificationId: string;
+  activationToken: string;
+  displayName: string;
+  password: string;
+  acceptedTerms: boolean;
+  acceptedPrivacy: boolean;
 }
 
 export interface AuditQuery {
@@ -338,6 +432,7 @@ interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | undefined>;
   signal?: AbortSignal;
+  auth?: boolean;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -354,7 +449,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (authToken) {
+  if (options.auth !== false && authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
 
@@ -381,7 +476,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   if (!response.ok) {
     const error = extractError(payload);
-    if (response.status === 401 && onUnauthorized) {
+    if (options.auth !== false && response.status === 401 && onUnauthorized) {
       onUnauthorized();
     }
     throw new ApiError(error.status ?? response.status, error.code, error.message, error.retryable);
@@ -448,6 +543,14 @@ export const adminApi = {
 
   settings(signal?: AbortSignal): Promise<AdminSettings> {
     return request<AdminSettings>('/v1/admin/settings', { signal });
+  },
+
+  systemMetrics(signal?: AbortSignal): Promise<AdminSystemMetrics> {
+    return request<AdminSystemMetrics>('/v1/admin/system-metrics', { signal });
+  },
+
+  previewWorkerMetrics(signal?: AbortSignal): Promise<AdminPreviewWorkerMetricsResponse> {
+    return request<AdminPreviewWorkerMetricsResponse>('/v1/admin/preview-worker/metrics', { signal });
   },
 
   async users(signal?: AbortSignal): Promise<AdminUser[]> {
@@ -549,6 +652,19 @@ export const adminApi = {
     return response.codes ?? [];
   },
 
+  async invitations(signal?: AbortSignal): Promise<Invitation[]> {
+    const response = await request<{ invitations: Invitation[] }>('/v1/admin/invitations', { signal });
+    return response.invitations ?? [];
+  },
+
+  createInvitation(input: { expiresInHours: number; internalNote?: string }): Promise<CreatedInvitation> {
+    return request<CreatedInvitation>('/v1/admin/invitations', { method: 'POST', body: input });
+  },
+
+  revokeInvitation(invitationId: string): Promise<Invitation> {
+    return request<Invitation>(`/v1/admin/invitations/${encodeURIComponent(invitationId)}/revoke`, { method: 'POST' });
+  },
+
   async mobileDevices(signal?: AbortSignal): Promise<MobileDevice[]> {
     const response = await request<{ devices: MobileDevice[] }>('/v1/admin/mobile-devices', { signal });
     return response.devices ?? [];
@@ -559,6 +675,32 @@ export const adminApi = {
       `/v1/admin/mobile-devices/${encodeURIComponent(mobileDeviceId)}/revoke`,
       { method: 'POST' },
     );
+  },
+};
+
+/** Public invite-only activation APIs never send or clear an existing Admin session. */
+export const publicApi = {
+  validateInvitation(code: string): Promise<InvitationValidation> {
+    return request<InvitationValidation>('/v1/invitations/validate', {
+      method: 'POST', body: { code }, auth: false,
+    });
+  },
+
+  createInvitationEmailVerification(input: { invitationId: string; email: string }): Promise<InvitationEmailVerification> {
+    return request<InvitationEmailVerification>('/v1/invitations/email-verifications', {
+      method: 'POST', body: input, auth: false,
+    });
+  },
+
+  confirmInvitationEmailVerification(verificationId: string, code: string): Promise<InvitationEmailConfirmation> {
+    return request<InvitationEmailConfirmation>(
+      `/v1/invitations/email-verifications/${encodeURIComponent(verificationId)}/confirm`,
+      { method: 'POST', body: { code }, auth: false },
+    );
+  },
+
+  activateInvitation(input: ActivateInvitationInput): Promise<LoginResponse> {
+    return request<LoginResponse>('/v1/invitations/activate', { method: 'POST', body: input, auth: false });
   },
 };
 

@@ -8,17 +8,18 @@ import type { FileStateStore } from './file-state-store.js';
 import { HostSessionAdapter } from './host-session-adapter.js';
 import type { AttachmentWiring, GeneratedExpertService } from './host-session-adapter.js';
 import type { AttachmentByteReader, MessageAttachmentByteReader } from './attachment-fetch.js';
+import { AttachmentDiagnostics } from './attachment-diagnostics.js';
+import type { AttachmentDiagnosticEntry } from './attachment-diagnostics.js';
 import { InteractionBridge } from './interaction-bridge.js';
 import { PairingController } from './pairing.js';
 import { protocolError } from './request-cache.js';
 import { SessionListDiagnostics } from './session-list-diagnostics.js';
 import { ConnectorTransport } from './transport.js';
 import { WorkspacePolicy } from './workspace-policy.js';
-import type { ExpertRuntime } from './experts/runtime.js';
-import { ExpertConnectorCommands } from './experts/connector.js';
 import type { GeneratedExpertPresentation } from './generated-expert-presentation.js';
 import { NativeSpeechBridge } from './native-speech.js';
 import type { HostReadAloud, HostSpeechController } from '../host-api.js';
+import { workspaceMainDirectory } from './workspace-directory.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -26,7 +27,6 @@ export interface ConnectorRuntimeOptions {
   readonly serverUrl: string;
   readonly connectorVersion: string;
   readonly logger?: Logger;
-  readonly experts?: ExpertRuntime;
   readonly expertPresentation?: GeneratedExpertPresentation;
   readonly generatedExperts?: GeneratedExpertService;
 }
@@ -37,13 +37,13 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #store: FileStateStore;
   readonly #logger: Logger;
   readonly #serverUrl: string;
-  readonly #experts: ExpertRuntime | undefined;
   readonly #expertPresentation: GeneratedExpertPresentation | undefined;
   readonly #generatedExperts: GeneratedExpertService | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
   readonly #policy = new WorkspacePolicy();
   readonly #sessionListDiagnostics = new SessionListDiagnostics();
+  readonly #attachmentDiagnostics = new AttachmentDiagnostics();
   #host: HostSessionAdapter | null = null;
   #commands: CommandHandler | null = null;
   #speech: NativeSpeechBridge | null = null;
@@ -54,13 +54,12 @@ export class ConnectorRuntime extends EventEmitter {
     timer: NodeJS.Timeout;
   }>();
 
-  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts, expertPresentation, generatedExperts }: ConnectorRuntimeOptions) {
+  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, expertPresentation, generatedExperts }: ConnectorRuntimeOptions) {
     super();
     this.#ctx = ctx;
     this.#store = store;
     this.#logger = logger;
     this.#serverUrl = serverUrl;
-    this.#experts = experts;
     this.#expertPresentation = expertPresentation;
     this.#generatedExperts = generatedExperts;
     this.#transport = new ConnectorTransport({
@@ -146,7 +145,7 @@ export class ConnectorRuntime extends EventEmitter {
   listWorkspaces(): WorkspaceInfo[] {
     return this.#ctx.workspaceRegistry.list().map((workspace) => ({
       id: workspace.id,
-      path: workspace.path,
+      path: workspaceMainDirectory(this.#ctx.workspaceRegistry, workspace),
       title: workspace.title,
       sessionIds: workspace.sessionIds,
       createdAt: workspace.createdAt,
@@ -281,10 +280,20 @@ export class ConnectorRuntime extends EventEmitter {
       maxBytes,
       readBytes: hostAttachmentByteReader(workspaceFiles),
       ...(this.#ctx.attachments ? { readMessage: hostMessageAttachmentReader(this.#ctx.attachments) } : {}),
+      diagnostic: (diagnostic) => {
+        const entry = this.#attachmentDiagnostics.record(diagnostic);
+        const line = `DSH Connect attachment ${JSON.stringify(entry)}`;
+        if (diagnostic.outcome === 'failed') this.#logger.warn?.(line);
+        else this.#logger.info?.(line);
+      },
       upload: async ({ attachmentId, sessionId, bytes, sha256, signal }) => {
         await this.#uploadAttachment({ attachmentId, sessionId, bytes, sha256, signal });
       },
     };
+  }
+
+  attachmentDiagnostics(): readonly AttachmentDiagnosticEntry[] {
+    return this.#attachmentDiagnostics.recent();
   }
 
   async #uploadAttachment(input: {
@@ -311,7 +320,9 @@ export class ConnectorRuntime extends EventEmitter {
       signal: input.signal,
     });
     if (!response.ok) {
-      throw new Error(`attachment upload failed with status ${response.status}`);
+      const error = new Error(`attachment upload failed with status ${response.status}`) as Error & { status: number };
+      error.status = response.status;
+      throw error;
     }
   }
 
@@ -357,8 +368,6 @@ export class ConnectorRuntime extends EventEmitter {
         uploads: this.#ctx.fileUploads,
         downloads: ({ attachmentId, signal }) => this.#downloadAttachment(attachmentId, signal),
       },
-      ...(this.#experts ? { assertOrdinaryPromptAllowed: (sessionId: string, workspaceId: string, signal: AbortSignal) =>
-        this.#experts!.assertOrdinaryPromptAllowed(sessionId, workspaceId, signal) } : {}),
       ...(this.#expertPresentation ? { expertDisplay: this.#expertPresentation } : {}),
       ...(this.#generatedExperts ? { generatedExperts: this.#generatedExperts } : {}),
     });
@@ -379,13 +388,9 @@ export class ConnectorRuntime extends EventEmitter {
       readAloud: () => this.#ctx.get?.('readAloud') as HostReadAloud | undefined,
       authorizeSession: (sessionId, workspaceId) => this.#host!.authorizeSpeechSession(sessionId, workspaceId),
     });
-    const expertCommands = this.#experts
-      ? new ExpertConnectorCommands(this.#experts, this.#policy, this.#ctx.workspaceRegistry, this.#host)
-      : undefined;
     this.#commands = new CommandHandler({
       transport: this.#transport,
       host: this.#host,
-      ...(expertCommands ? { experts: expertCommands } : {}),
       interactions: this.#interactions,
       speech: this.#speech,
       logger: { info: (message: string) => {
@@ -431,9 +436,11 @@ export function hostMessageAttachmentReader(attachments: HostAttachmentsService)
  * images before any bytes are returned.
  */
 export function hostAttachmentByteReader(workspaceFiles: WorkspaceFilesService): AttachmentByteReader {
-  return async ({ sessionId, workspaceRoot, path, signal }) => {
+  return async ({ sessionId, path, signal }) => {
     try {
-      const result = await workspaceFiles.readBytes({ sessionId, workspaceRoot }, path, {}, signal);
+      const scope = await workspaceFiles.scopeOf(sessionId, signal);
+      if (!scope) throw protocolError('attachment_unavailable', 'The Host could not resolve this Session file scope');
+      const result = await workspaceFiles.readBytes(scope, { path }, {}, signal);
       if (!result.eof) {
         throw protocolError('attachment_failed', 'Host returned an incomplete attachment', true);
       }

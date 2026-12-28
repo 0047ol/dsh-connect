@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger, UnknownRecord } from './types.js';
 
-/** The DSH 0.3.0-rc.1 Host surface consumed by this connector. */
+/** The DSH 0.4.0-alpha.1 Host surface consumed by this connector. */
 export interface SessionAddress {
   readonly kind: 'session';
   readonly sessionId: string;
@@ -277,8 +277,6 @@ export interface SessionController {
   resolveAgent(sessionId: string): Promise<SessionAgentResult>;
   cancel(request: { readonly sessionId: string }): { readonly accepted: boolean };
   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>;
-  registerPromptGuard?(id: string, guard: (agent: ExpertHostAgent, message: unknown) => void): () => void;
-  setRequiredPromptGuards?(agent: ExpertHostAgent, requiredGuardIds: readonly string[]): void;
 }
 
 /** Global model catalog moved here from SessionController in DSH 0.2.3-alpha.3. */
@@ -288,7 +286,7 @@ export interface HostModelController {
 
 export interface HostWorkspace {
   readonly id: string;
-  readonly path: string;
+  readonly defaultEnvironmentId: string;
   readonly title: string;
   readonly sessionIds: readonly string[];
   readonly createdAt: string;
@@ -296,6 +294,9 @@ export interface HostWorkspace {
 }
 
 export interface WorkspaceRegistry {
+  readonly environments: {
+    mainDirectory(environmentId: string): string;
+  };
   list(): HostWorkspace[];
 }
 
@@ -339,7 +340,10 @@ export interface HostWebServer {
  */
 export interface WorkspaceFileScope {
   readonly sessionId: string;
-  readonly workspaceRoot: string;
+  readonly roots: readonly {
+    readonly host: { readonly kind: 'local' } | { readonly kind: 'exec-host'; readonly id: string };
+    readonly rootDir: string;
+  }[];
 }
 
 export interface WorkspaceFileBytes {
@@ -349,16 +353,23 @@ export interface WorkspaceFileBytes {
   readonly bytes?: number;
 }
 
+/** DSH WorkspaceLocation: execution-host identity plus the target path. */
+export interface WorkspaceFileLocation {
+  readonly hostId?: string;
+  readonly path: string;
+}
+
 export interface WorkspaceFilesService {
+  scopeOf(sessionId: string, signal?: AbortSignal): Promise<WorkspaceFileScope | undefined>;
   readBytes(
     scope: WorkspaceFileScope,
-    path: string,
+    location: WorkspaceFileLocation,
     options: { readonly range?: { readonly offset?: number; readonly length?: number } },
     signal: AbortSignal,
   ): Promise<WorkspaceFileBytes>;
   stat(
     scope: WorkspaceFileScope,
-    path: string,
+    location: WorkspaceFileLocation,
     signal: AbortSignal,
   ): Promise<{ readonly absolutePath: string; readonly version: string; readonly bytes?: number }>;
 }
@@ -411,99 +422,6 @@ export interface HostFileUploads {
   }): Promise<HostFileUploadValue>;
 }
 
-export interface ExpertHostSession {
-  readonly id: string;
-  readonly inheritedEventCount: number;
-  append?(type: 'command/done', data: { readonly commandId: string; readonly kind: 'error'; readonly text: string }): unknown;
-  snapshotEvents(): readonly SessionWireEvent[];
-}
-
-export interface ExpertHostMessage {
-  readonly id: string;
-  readonly role: 'user';
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[];
-  readonly source: { readonly kind: 'user'; readonly rpcId: string };
-}
-
-export interface ExpertHostAgent {
-  readonly id: string;
-  readonly session: ExpertHostSession;
-  readonly status: 'idle' | 'running';
-  readonly inbox: {
-    readonly nextTurn: readonly ExpertHostMessage[];
-    readonly nextStep: readonly ExpertHostMessage[];
-    remove(messageId: string): boolean;
-    prepend(target: 'next-turn', message: ExpertHostMessage): void;
-  };
-  steer(message: ExpertHostMessage): void;
-  runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T>;
-}
-
-export interface ExpertHostCommandResult {
-  readonly kind: 'success' | 'error';
-  readonly text?: string;
-}
-
-export interface HostExpertAgentLoop {
-  registerClaimGuard(id: string, guard: (agent: ExpertHostAgent, messages: readonly unknown[]) => void): () => void;
-  wakePending(agent: ExpertHostAgent): void;
-}
-
-export interface HostExpertCommands {
-  register(definition: {
-    readonly name: 'expert' | 'expert-preselect';
-    readonly description: string;
-    readonly input: { readonly hint: string; readonly attachments: false };
-    readonly handler: (input: {
-      readonly agent: ExpertHostAgent;
-      readonly rawInput: string;
-      readonly signal: AbortSignal;
-    }) => Promise<ExpertHostCommandResult>;
-  }): () => void;
-  execute(agent: ExpertHostAgent, line: string, attachments: readonly [], signal: AbortSignal): Promise<{
-    readonly result: ExpertHostCommandResult;
-  } | undefined>;
-}
-
-export interface HostExpertProjectionRegistry {
-  register(definition: unknown): Promise<{
-    stateOf(session: ExpertHostSession): unknown;
-    dispose(): Promise<void>;
-  }>;
-}
-
-export interface ExpertDomainTable<T> {
-  get(key: string): T | undefined;
-  entries(): IterableIterator<[string, T]>;
-  put(key: string, value: T): Promise<void>;
-}
-
-export interface ExpertDomain {
-  table<T>(name: string): ExpertDomainTable<T>;
-  close(): Promise<void>;
-}
-
-export interface HostExpertStorageDomains {
-  open(spec: unknown): Promise<ExpertDomain>;
-}
-
-export interface HostExpertSessions {
-  flush(session: ExpertHostSession): Promise<boolean>;
-}
-
-export interface HostExpertAgents {
-  turnBoundaryOf(session: ExpertHostSession): { readonly openTurnStartSeq: number | null };
-}
-
-export interface HostExpertPrompt {
-  section(definition: {
-    readonly name: string;
-    readonly order: number;
-    readonly interpolate: false;
-    readonly text: (context: { readonly agent?: ExpertHostAgent }) => string;
-  }): () => void;
-}
-
 export interface HostContext {
   readonly sessionController: SessionController;
   readonly modelController: HostModelController;
@@ -520,13 +438,6 @@ export interface HostContext {
    * are stored by the Host and referenced by an opaque receipt, never by path.
    */
   readonly fileUploads?: HostFileUploads;
-  readonly commands?: HostExpertCommands;
-  readonly sessionProjections?: HostExpertProjectionRegistry;
-  readonly storageDomain?: HostExpertStorageDomains;
-  readonly sessions?: HostExpertSessions;
-  readonly agents?: HostExpertAgents;
-  readonly agentLoop?: HostExpertAgentLoop;
-  readonly systemPrompt?: HostExpertPrompt;
   readonly logger?: Logger;
   /** Optional Cordis service lookup; absence keeps older Hosts loadable. */
   get?(name: string): unknown;
@@ -621,6 +532,32 @@ export interface AskUserQuestionOption {
   readonly description?: string;
 }
 
+/** DSH 0.4 presentation intent; changes presentation only, never the answer protocol. */
+export type AskUserQuestionIntent =
+  | {
+      readonly kind: 'plan-review';
+      readonly approve: string;
+      readonly callId?: string;
+    }
+  | {
+      readonly kind: 'approval';
+      readonly approve: string;
+      readonly reject: string;
+      readonly remember?: {
+        readonly approve: string;
+        readonly reject: string;
+      };
+      readonly subject?: {
+        readonly name: string;
+        readonly icon?: string;
+      };
+      readonly display?: {
+        readonly question: LocalizedText;
+        readonly detail?: LocalizedText;
+        readonly approve?: LocalizedText;
+      };
+    };
+
 export interface AskUserQuestionItem {
   readonly id: string;
   readonly question: string;
@@ -628,6 +565,7 @@ export interface AskUserQuestionItem {
   readonly header?: string;
   readonly options?: readonly AskUserQuestionOption[];
   readonly multiSelect?: boolean;
+  readonly intent?: AskUserQuestionIntent;
 }
 
 export interface AskUserQuestionRequest {

@@ -5,6 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ActivityIndicator,
   Alert,
+  AppState,
+  Keyboard,
   Platform,
   Pressable,
   RefreshControl,
@@ -43,9 +45,7 @@ import { ChatIcon } from '@/components/chat-icon';
 import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
-import { useSessionExpert } from '@shared/hooks/use-session-expert';
 import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
-import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
 import {
   expertRejectionMessage,
   generatedExpertBodyError,
@@ -57,7 +57,12 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
+import { mobileCache, nextMobileCacheWriteGeneration } from '@/lib/mobile-cache';
+import { dedupeAndSortMobileMessages, mobileAccountScope } from '@shared/lib/mobile-cache';
+import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib/session-sync';
 import { appendAssistantDelta, beginAssistantStream, endAssistantStream, initialAssistantStreamState, shouldClearAssistantStream, type AssistantStreamState } from '@shared/lib/assistant-stream-state';
+import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
+import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
@@ -78,13 +83,13 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getMobileSessionSync,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
   deleteMobileMessageFeedback,
   getSessionQueue,
   updateSessionQueue,
   getSessionPreset,
-  getSessionExpert,
   getMobileGeneratedExperts,
   MobileApiError,
   promptMobileSession,
@@ -130,7 +135,7 @@ function ChatScreenContent() {
   const theme = useAppTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { authorized, session, connection, rememberSession } = useMobileSession();
+  const { authorized, session, connection, rememberSession, cacheGeneration } = useMobileSession();
   // Attachment images need a live bearer token in their request headers, so the
   // screen resolves one connection snapshot and refreshes it with the session.
   const [attachmentAuth, setAttachmentAuth] = useState<AttachmentAuth | null>(null);
@@ -170,6 +175,11 @@ function ChatScreenContent() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState(initialSessionSyncState);
+  const syncStateRef = useRef(initialSessionSyncState);
+  const [screenFocused, setScreenFocused] = useState(true);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [streamConnected, setStreamConnected] = useState(false);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachmentDraft[]>([]);
   const attachmentUploads = useRef(new KeyedPublishQueue<PromptAttachmentDraft>());
@@ -191,13 +201,6 @@ function ChatScreenContent() {
     [authorized],
   );
   const [presetState, refreshPreset] = useAgentPreset(sessionId, deviceId, workspaceId, fetchPreset);
-  const fetchExpert = useCallback(
-    (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
-      getSessionExpert(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
-    ),
-    [authorized],
-  );
-  const [expertState, refreshExpert] = useSessionExpert(sessionId, deviceId, workspaceId, fetchExpert);
   const expertTarget = deviceId && workspaceId ? `${deviceId}\u0000${workspaceId}` : null;
   const loadGeneratedExperts = useCallback(
     () => authorized((serverUrl, token) => getMobileGeneratedExperts(serverUrl, token, { deviceId, workspaceId })),
@@ -260,10 +263,42 @@ function ChatScreenContent() {
   const inflight = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
+  const cacheScope = session ? mobileAccountScope(session) : null;
+  const transcriptRef = useRef<MobileTranscript | null>(null);
+  const syncCursorRef = useRef<string | null>(null);
+  const syncUnsupportedRef = useRef(false);
+  const [cacheReadScope, setCacheReadScope] = useState<string | null>(null);
+  const cacheReady = cacheScope === null || cacheReadScope === cacheScope;
   const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const turnOffsets = useRef(new Map<string, number>());
   const stickToBottom = useRef(true);
+
+  useEffect(() => {
+    let active = true;
+    if (!cacheScope) return;
+    syncUnsupportedRef.current = false;
+    void Promise.all([
+      mobileCache.readTranscript(cacheScope, { sessionId, deviceId, workspaceId }),
+      mobileCache.readSyncCursor(cacheScope, { sessionId, deviceId }),
+    ]).then(([cached, syncCursor]) => {
+      if (!active) return;
+      syncCursorRef.current = syncCursor;
+      if (!cached) return;
+      const latestIds = new Set(cached.transcript.messages.map((message) => message.seq));
+      transcriptRef.current = cached.transcript;
+      setTranscript(cached.transcript);
+      setOlder(cached.allMessages.filter((message) => !latestIds.has(message.seq)));
+      setOlderCursor(cached.transcript.nextCursor);
+      setOlderHasMore(cached.transcript.hasMore);
+      latestSeqRef.current = cached.allMessages.reduce((highest, message) => Math.max(highest, message.seq), 0);
+      cursorInitialized.current = true;
+      setLoading(false);
+    }).catch(() => undefined).finally(() => {
+      if (active) setCacheReadScope(cacheScope);
+    });
+    return () => { active = false; };
+  }, [cacheScope, deviceId, sessionId, workspaceId]);
 
   const resetVoice = useCallback(() => {
     voiceStarting.current = false;
@@ -351,7 +386,11 @@ function ChatScreenContent() {
   const voiceEventsActive = useRef(true);
   useFocusEffect(useCallback(() => {
     voiceEventsActive.current = true;
-    return () => { voiceEventsActive.current = false; };
+    setScreenFocused(true);
+    return () => {
+      voiceEventsActive.current = false;
+      setScreenFocused(false);
+    };
   }, []));
 
   useSpeechRecognitionEvent('start', () => {
@@ -499,6 +538,7 @@ function ChatScreenContent() {
     };
   }, []);
   const openModelSheet = useCallback(() => {
+    Keyboard.dismiss();
     setModelSheetOpen(true);
     void refreshModel();
   }, [refreshModel]);
@@ -507,6 +547,7 @@ function ChatScreenContent() {
     void refreshGeneratedExperts();
   }, [refreshGeneratedExperts]);
   const openMoreOptions = useCallback(() => {
+    Keyboard.dismiss();
     setMoreOptionsOpen(true);
     void refreshModel();
   }, [refreshModel]);
@@ -520,19 +561,63 @@ function ChatScreenContent() {
       }
       if (inflight.current) return;
       inflight.current = true;
+      const syncGeneration = nextMobileCacheWriteGeneration();
       if (mode === 'initial') setLoading(true);
       if (mode === 'refresh') {
         setRefreshing(true);
         refreshPreset();
-        void refreshExpert();
         void refreshQueue().catch(() => undefined);
       }
       try {
-        const next = await authorized((serverUrl, token) =>
-          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }),
-        );
+        const readLegacy = () => authorized((serverUrl, token) =>
+          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }));
+        let next: MobileTranscript;
+        let nextUpsertMessages: MobileMessage[] | undefined;
+        let nextSyncCursor: string | undefined;
+        let resetProjection = false;
+        if (cacheScope && !syncUnsupportedRef.current) {
+          try {
+            const synced = await authorized((serverUrl, token) => readSessionSyncLatest({
+              current: transcriptRef.current,
+              cursor: parseMobileSessionSyncCursor(syncCursorRef.current),
+              request: (afterSeq) => getMobileSessionSync(serverUrl, token, sessionId, {
+                deviceId, workspaceId, afterSeq, limit: 100,
+              }),
+            }));
+            next = synced.transcript;
+            nextUpsertMessages = synced.upsertMessages;
+            nextSyncCursor = synced.cursor;
+            resetProjection = synced.resetProjection;
+            syncCursorRef.current = nextSyncCursor;
+          } catch (cause) {
+            if (!isSessionSyncUnsupported(cause)) throw cause;
+            syncUnsupportedRef.current = true;
+            next = await readLegacy();
+          }
+        } else {
+          next = await readLegacy();
+        }
+        const incomingMessages = nextUpsertMessages ?? next.messages;
+        const previousLatest = transcriptRef.current?.messages ?? [];
+        transcriptRef.current = next;
         setTranscript(next);
+        if (resetProjection) {
+          setOlder([]);
+        } else {
+          const latestIds = new Set(next.messages.map((message) => message.seq));
+          setOlder((current) => dedupeAndSortMobileMessages([...current, ...previousLatest, ...incomingMessages])
+            .filter((message) => !latestIds.has(message.seq)));
+        }
         setDeviceOnline(true);
+        if (cacheScope) {
+          void mobileCache.writeTranscript(cacheScope, { ...next, messages: incomingMessages }, nextSyncCursor, {
+            accountGeneration: cacheGeneration,
+            generation: syncGeneration,
+            replace: resetProjection,
+          }).catch(() => undefined);
+        }
+        syncStateRef.current = recordSessionSyncSuccess(syncStateRef.current);
+        setSyncState(syncStateRef.current);
         setOptimistic((current) => {
           if (!current) return current;
           const matched = next.messages.some(
@@ -555,46 +640,59 @@ function ChatScreenContent() {
         }
         setError(null);
       } catch (cause) {
-        setDeviceOnline(cause instanceof MobileApiError && cause.code === 'device_offline' ? false : undefined);
-        setError(describeMobileApiError(cause));
+        const accessRevoked = cause instanceof MobileApiError
+          && ['forbidden', 'not_found', 'workspace_forbidden', 'workspace_mismatch'].includes(cause.code);
+        const nextSyncState = recordSessionSyncFailure(syncStateRef.current, cause, Date.now());
+        syncStateRef.current = nextSyncState;
+        setSyncState(nextSyncState);
+        setDeviceOnline(nextSyncState.connectorLikelyOffline ? false : undefined);
+        if (mode !== 'silent' || accessRevoked) setError(describeMobileApiError(cause));
+        if (cacheScope && accessRevoked) {
+          transcriptRef.current = null;
+          syncCursorRef.current = null;
+          setTranscript(null);
+          setOlder([]);
+          void mobileCache.clearTranscript(cacheScope, { sessionId, deviceId, workspaceId }, syncGeneration).catch(() => undefined);
+        }
       } finally {
         inflight.current = false;
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshExpert, refreshQueue],
+    [authorized, cacheGeneration, cacheScope, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadLatest('initial');
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadLatest]);
-
+  const syncActive = screenFocused && appActive && cacheReady;
   const awaitingReply = sending || pendingReply !== null || transcript?.active === true;
-  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
-  const expertSelectionBlocked = sending || awaitingReply || legacyExpertWarning !== null;
-  const expertSelectionDisabledReason = legacyExpertWarning
-    ? '当前会话含旧专家状态，不能同时选择专家'
-    : awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
+  const expertSelectionBlocked = sending || awaitingReply;
+  const expertSelectionDisabledReason = awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
   const expertRejection = transcript?.expertRejected && transcript.expertRejected.at > dismissedExpertRejectionAt
     ? transcript.expertRejected
     : null;
-  const waitingForAttachments = transcript?.messages.some((message) =>
-    message.attachments?.some((attachment) => attachment.state === 'fetching'),
-  ) === true;
-  const shouldStream = Boolean(
-    session && (sending || pendingReply !== null || transcript?.active === true || waitingForAttachments),
-  );
+  const shouldStream = shouldOpenSessionStream(syncActive, Boolean(session && sessionId && deviceId && workspaceId));
+  const pollInterval = sessionPollIntervalMs({ syncActive, streamConnected, awaitingReply });
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!syncActive) return;
+    const timer = setTimeout(() => void loadLatest('silent'), 0);
+    return () => clearTimeout(timer);
+  }, [loadLatest, syncActive]);
+
+  useEffect(() => {
+    if (pollInterval === null) return;
     const timer = setInterval(() => {
       void loadLatest('silent');
-    }, awaitingReply ? 1_800 : 3_000);
+    }, pollInterval);
     return () => clearInterval(timer);
-  }, [awaitingReply, loadLatest]);
+  }, [loadLatest, pollInterval]);
 
   useEffect(() => {
     if (!awaitingReply) return;
@@ -636,10 +734,14 @@ function ChatScreenContent() {
           },
           {
             onOpen: () => {
+              if (disposed) return;
               attempts = 0;
               retryScheduled = false;
+              setStreamConnected(true);
             },
             onClose: () => {
+              if (disposed) return;
+              setStreamConnected(false);
               scheduleReconnect();
             },
             onStart: (attemptId) => {
@@ -662,6 +764,8 @@ function ChatScreenContent() {
           },
         );
       } catch {
+        if (disposed) return;
+        setStreamConnected(false);
         scheduleReconnect();
       }
     }
@@ -672,6 +776,7 @@ function ChatScreenContent() {
     void connect();
     return () => {
       disposed = true;
+      setStreamConnected(false);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       socket?.close();
     };
@@ -791,6 +896,7 @@ function ChatScreenContent() {
 
   const loadOlder = useCallback(async () => {
     if (!olderCursor || loadingOlder) return;
+    const syncGeneration = nextMobileCacheWriteGeneration();
     setLoadingOlder(true);
     try {
       const page = await authorized((serverUrl, token) =>
@@ -808,12 +914,25 @@ function ChatScreenContent() {
       });
       setOlderCursor(page.nextCursor);
       setOlderHasMore(page.hasMore);
+      const historyTranscript = transcriptRef.current
+        ? { ...transcriptRef.current, hasMore: page.hasMore, nextCursor: page.nextCursor }
+        : page;
+      transcriptRef.current = historyTranscript;
+      setTranscript((current) => current ? { ...current, hasMore: page.hasMore, nextCursor: page.nextCursor } : current);
+      if (cacheScope) {
+        void mobileCache.writeTranscript(cacheScope, {
+          ...page,
+          active: historyTranscript.active,
+          turnEndSeq: historyTranscript.turnEndSeq,
+          expertRejected: historyTranscript.expertRejected,
+        }, undefined, { accountGeneration: cacheGeneration, generation: syncGeneration }).catch(() => undefined);
+      }
     } catch (cause) {
       Alert.alert('加载更早消息失败', describeMobileApiError(cause));
     } finally {
       setLoadingOlder(false);
     }
-  }, [authorized, deviceId, loadingOlder, olderCursor, sessionId, workspaceId]);
+  }, [authorized, cacheGeneration, cacheScope, deviceId, loadingOlder, olderCursor, sessionId, workspaceId]);
 
   /** Reads one picked local file into memory for upload. */
   const readAttachmentBytes = useCallback(async (uri: string): Promise<Uint8Array> => {
@@ -912,15 +1031,6 @@ function ChatScreenContent() {
   const send = async () => {
     const text = draft.trim();
     const expert = selectedExpert;
-    // Refresh the Host projection on every send. An old current/pending selection,
-    // an unknown Host state, or an unreadable projection must never become an
-    // ordinary prompt simply because the retired selector is no longer visible.
-    const projection = await refreshExpert();
-    const blocker = legacyExpertPromptBlocker(projection, true);
-    if (blocker) {
-      Alert.alert('旧专家会话只读', blocker);
-      return;
-    }
     if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
     if (expert && awaitingReply) {
       Alert.alert('暂不能发送专家消息', '当前会话正在执行或等待响应，完成后再选择并发送专家。');
@@ -951,14 +1061,6 @@ function ChatScreenContent() {
     }
     if (!readyToSend(stagedAttachments)) {
       submittingPrompt.current = false;
-      return;
-    }
-    // Upload may have taken time: recheck immediately before the prompt request.
-    const latestProjection = await refreshExpert();
-    const latestBlocker = legacyExpertPromptBlocker(latestProjection, true);
-    if (latestBlocker) {
-      submittingPrompt.current = false;
-      Alert.alert('旧专家会话只读', latestBlocker);
       return;
     }
     const stagedIds = attachmentIds(stagedAttachments);
@@ -1171,9 +1273,10 @@ function ChatScreenContent() {
         const permission = await requestRecordingPermissionsAsync();
         if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
         const scope = { deviceId, workspaceId };
+        const startRequestId = createRequestId('asr_start');
         const session = new DshAsrUploadSession({
           start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
-            requestId: createRequestId('asr_start'), language: 'auto', signal,
+            requestId: startRequestId, language: 'auto', signal,
           })),
           upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
             ...scope, uploadId, seq,
@@ -1379,13 +1482,13 @@ function ChatScreenContent() {
         />
       </View>
 
-      {error ? (
+      {error || syncState.showBanner ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => void loadLatest('refresh')}
           style={[styles.error, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}
         >
-          <Text style={[styles.errorText, { color: theme.warning }]}>{error}</Text>
+          <Text style={[styles.errorText, { color: theme.warning }]}>{error ?? '同步暂时不可用，正在自动重试；已保留当前消息。'}</Text>
           <Text style={[styles.errorAction, { color: theme.warning }]}>重试</Text>
         </Pressable>
       ) : null}
@@ -1596,9 +1699,6 @@ function ChatScreenContent() {
               {stopExecutionAction}
             </View>
           ) : null}
-          {legacyExpertWarning ? (
-            <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
-          ) : null}
           {expertRejection ? (
             <View style={[styles.expertNotice, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}>
               <Text accessibilityRole="alert" style={[styles.expertNoticeText, { color: theme.warning }]}>
@@ -1635,21 +1735,23 @@ function ChatScreenContent() {
               {item.name} 上传失败。{item.error}
             </Text>
           ))}
-          <View style={[styles.composeBox, { backgroundColor: theme.surfaceMuted }, voiceActive && styles.composeBoxHidden]}>
+          <View style={[styles.composeBox, { backgroundColor: theme.surfaceMuted }, inputFocused && styles.composeBoxFocused, voiceActive && styles.composeBoxHidden]}>
             <View style={styles.voiceComposerRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
-                disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
-                onPress={() => setVoiceMode((current) => !current)}
-                style={({ pressed }) => [
-                  styles.voiceSwitch,
-                  { backgroundColor: voiceMode ? theme.accentSoft : 'transparent', opacity: !voiceHydrated || !voiceSettings.enabled ? 0.45 : 1 },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
-              </Pressable>
+              {!inputFocused ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                  disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
+                  onPress={() => setVoiceMode((current) => !current)}
+                  style={({ pressed }) => [
+                    styles.voiceSwitch,
+                    { backgroundColor: voiceMode ? theme.accentSoft : 'transparent', opacity: !voiceHydrated || !voiceSettings.enabled ? 0.45 : 1 },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
+                </Pressable>
+              ) : null}
               {voiceMode ? (
                 <View
                   accessible
@@ -1691,7 +1793,7 @@ function ChatScreenContent() {
                   accessibilityLabel="给 DSH 发送补充指令"
                   multiline
                   maxLength={32_000}
-                  placeholder="发消息或按住说话…"
+                  placeholder="发消息…"
                   placeholderTextColor={theme.textSecondary}
                   value={draft}
                   onChangeText={setDraft}
@@ -1700,7 +1802,7 @@ function ChatScreenContent() {
                   style={[styles.input, styles.voiceInput, { color: theme.text }]}
                 />
               )}
-              {showSend ? (
+              {!inputFocused && showSend ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="发送"
@@ -1721,7 +1823,7 @@ function ChatScreenContent() {
                 >
                   {sending || uploadingAttachments ? <ActivityIndicator color={theme.onAccent} size="small" /> : <Text style={[styles.sendText, { color: theme.onAccent }]}>↑</Text>}
                 </Pressable>
-              ) : (
+              ) : !inputFocused ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="更多输入选项"
@@ -1730,9 +1832,50 @@ function ChatScreenContent() {
                 >
                   <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
                 </Pressable>
-              )}
-              {!voiceActive ? stopExecutionAction : null}
+              ) : null}
+              {!inputFocused && !voiceActive ? stopExecutionAction : null}
             </View>
+            {inputFocused ? (
+              <View style={styles.focusedComposerActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                  disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
+                  onPress={() => setVoiceMode((current) => !current)}
+                  style={({ pressed }) => [styles.focusedIconButton, pressed && styles.pressed]}
+                >
+                  <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.text} size={20} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`切换模型，当前 ${modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '跟随桌面默认'}`}
+                  onPress={openModelSheet}
+                  style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.modelPickerMark, { color: theme.text }]}>◈</Text>
+                  <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>
+                    {modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '选择模型'}
+                  </Text>
+                  <Text style={[styles.modelPickerChevron, { color: theme.textSecondary }]}>⌄</Text>
+                </Pressable>
+                <View style={styles.composerActionSpacer} />
+                {!voiceActive ? stopExecutionAction : null}
+                <Pressable accessibilityRole="button" accessibilityLabel="更多输入选项" onPress={openMoreOptions} style={({ pressed }) => [styles.focusedIconButton, pressed && styles.pressed]}>
+                  <Text style={[styles.focusedPlus, { color: theme.text }]}>＋</Text>
+                </Pressable>
+                {showSend ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="发送"
+                    disabled={sendDisabled}
+                    onPress={() => void send()}
+                    style={({ pressed }) => [styles.send, { backgroundColor: theme.accent, opacity: sendDisabled ? 0.4 : pressed ? 0.75 : 1 }]}
+                  >
+                    {sending || uploadingAttachments ? <ActivityIndicator color={theme.onAccent} size="small" /> : <Text style={[styles.sendText, { color: theme.onAccent }]}>↑</Text>}
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </View>
           {!voiceMode && awaitingReply && !running ? (
             <View style={styles.composeFoot}>
@@ -1978,6 +2121,15 @@ function parseScopes(value: string): string[] {
   }
 }
 
+function isSessionSyncUnsupported(cause: unknown): boolean {
+  return cause instanceof MobileApiError && (
+    cause.status === 404
+    || cause.code === 'method_not_supported'
+    || cause.code === 'method_not_found'
+    || cause.code === 'unsupported_method'
+  );
+}
+
 function single(value: string | string[] | undefined): string {
   if (Array.isArray(value)) return value[0] ?? '';
   return value ?? '';
@@ -2182,6 +2334,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
+  composeBoxFocused: {
+    borderRadius: 24,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
   composeBoxHidden: {
     opacity: 0,
   },
@@ -2221,6 +2379,53 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
+  },
+  focusedComposerActions: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 6,
+  },
+  focusedIconButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  focusedPlus: {
+    fontSize: 28,
+    lineHeight: 30,
+    fontWeight: '400',
+  },
+  modelPicker: {
+    flexShrink: 1,
+    minWidth: 0,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
+  modelPickerMark: {
+    fontSize: 21,
+    lineHeight: 24,
+  },
+  modelPickerText: {
+    flexShrink: 1,
+    fontSize: Typography.control,
+    lineHeight: 21,
+    fontWeight: '500',
+  },
+  modelPickerChevron: {
+    fontSize: 18,
+    lineHeight: 20,
+    marginTop: -5,
+  },
+  composerActionSpacer: {
+    flex: 1,
+    minWidth: 2,
   },
   voiceSwitch: {
     width: 38,

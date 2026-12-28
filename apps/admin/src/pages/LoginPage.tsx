@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Form, Input, Typography, theme } from 'antd';
-import { LockOutlined, MailOutlined } from '@ant-design/icons';
+import { Alert, Button, Form, Input } from 'antd';
+import { ArrowRightOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
 import { useAuth } from '../auth/AuthProvider';
 import { ApiError } from '../api/client';
-
-const { Title, Text } = Typography;
+import { Link } from 'react-router-dom';
+import { AuthLayout } from '../components/AuthLayout';
 
 interface LoginForm {
   email: string;
@@ -13,7 +13,6 @@ interface LoginForm {
 
 export function LoginPage() {
   const { signIn } = useAuth();
-  const { token } = theme.useToken();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,39 +33,30 @@ export function LoginPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'grid',
-        placeItems: 'center',
-        background: `linear-gradient(160deg, ${token.colorBgLayout} 0%, ${token.colorBgContainer} 100%)`,
-        padding: 24,
-      }}
-    >
-      <Card style={{ width: 400, boxShadow: '0 18px 60px rgba(23, 33, 63, 0.12)' }}>
-        <div style={{ marginBottom: 24 }}>
-          <Title level={3} style={{ marginBottom: 4 }}>
-            DSH Connect
-          </Title>
-          <Text type="secondary">管理后台 · 登录以管理用户、设备与审计</Text>
-        </div>
-        {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
-        <Form<LoginForm> layout="vertical" onFinish={submit} requiredMark={false} disabled={submitting}>
-          <Form.Item
-            name="email"
-            label="邮箱"
-            rules={[{ required: true, message: '请输入邮箱' }, { type: 'email', message: '邮箱格式不正确' }]}
-          >
-            <Input size="large" prefix={<MailOutlined />} placeholder="owner@example.com" autoComplete="username" />
-          </Form.Item>
-          <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
-            <Input.Password size="large" prefix={<LockOutlined />} placeholder="••••••••" autoComplete="current-password" />
-          </Form.Item>
-          <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
-            登录
-          </Button>
-        </Form>
-      </Card>
-    </div>
+    <AuthLayout title="DSH Connect" subtitle="登录后管理你的设备与远程任务">
+      {error ? <Alert type="error" showIcon title={error} /> : null}
+      <Form<LoginForm> layout="vertical" onFinish={submit} requiredMark={false} disabled={submitting}>
+        <Form.Item
+          name="email"
+          label="邮箱"
+          rules={[{ required: true, message: '请输入邮箱' }, { type: 'email', message: '邮箱格式不正确' }]}
+        >
+          <Input size="large" prefix={<MailOutlined />} placeholder="owner@example.com" autoComplete="username" />
+        </Form.Item>
+        <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
+          <Input.Password size="large" prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" />
+        </Form.Item>
+        <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
+          {submitting ? '登录中…' : '登录'}
+        </Button>
+      </Form>
+      <div className="auth-aux">
+        <span className="auth-aux-note">邀请制内测中</span>
+        <Link className="auth-aux-link" to="/activate">
+          有邀请码？加入内测
+          <ArrowRightOutlined aria-hidden="true" />
+        </Link>
+      </div>
+    </AuthLayout>
   );
 }

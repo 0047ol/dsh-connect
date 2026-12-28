@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
+import { attachmentID } from '../src/lib/attachment-extract.js';
 import type { AttachmentWiring, HostSessionAdapterOptions, PromptAttachmentAdmitterWiring } from '../src/lib/host-session-adapter.js';
 import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
@@ -15,6 +16,8 @@ import type {
   SessionSummary,
   WorkspaceRegistry,
 } from '../src/host-api.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
+import type { FixtureWorkspace } from './workspace-fixture.js';
 
 const summaries: SessionSummary[] = [
   {
@@ -23,15 +26,6 @@ const summaries: SessionSummary[] = [
   },
   { sessionId: 's2', updatedAt: 2_000, running: false, blank: false, agentAvailable: true },
 ];
-
-interface FakeWorkspace {
-  id: string;
-  path: string;
-  title: string;
-  sessionIds: string[];
-  createdAt: string;
-  updatedAt: string;
-}
 
 type PromptCall = ['prompt', SessionPromptRequest, AbortSignal];
 type ControllerCall =
@@ -49,7 +43,6 @@ interface SetupOverrides {
   readonly llm?: LlmRuntime;
   readonly attachments?: AttachmentWiring;
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
-  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
   readonly expertDisplay?: HostSessionAdapterOptions['expertDisplay'];
   readonly generatedExperts?: HostSessionAdapterOptions['generatedExperts'];
 }
@@ -94,13 +87,11 @@ function setup(overrides: SetupOverrides = {}) {
     },
     ...overrides.controller,
   };
-  const workspaces: [FakeWorkspace, FakeWorkspace] = [
-    { id: 'ws-a', path: '/work/a', title: 'A', sessionIds: ['s1'], createdAt: 'now', updatedAt: 'now' },
-    { id: 'ws-b', path: '/work/b', title: 'B', sessionIds: ['s2'], createdAt: 'now', updatedAt: 'now' },
+  const workspaces: [FixtureWorkspace, FixtureWorkspace] = [
+    fixtureWorkspace({ id: 'ws-a', path: '/work/a', title: 'A', sessionIds: ['s1'] }),
+    fixtureWorkspace({ id: 'ws-b', path: '/work/b', title: 'B', sessionIds: ['s2'] }),
   ];
-  const workspaceRegistry: WorkspaceRegistry = {
-    list: () => workspaces,
-  };
+  const workspaceRegistry: WorkspaceRegistry = fixtureWorkspaceRegistry(workspaces);
   const policy = new WorkspacePolicy({
     workspaces: [{ id: 'ws-a', name: 'A', path: '/work/a' }],
     scopes: ['read', 'prompt', 'cancel'],
@@ -121,7 +112,6 @@ function setup(overrides: SetupOverrides = {}) {
     logger: { warn() {} },
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
-    ...(overrides.assertOrdinaryPromptAllowed ? { assertOrdinaryPromptAllowed: overrides.assertOrdinaryPromptAllowed } : {}),
     ...(overrides.expertDisplay ? { expertDisplay: overrides.expertDisplay } : {}),
     ...(overrides.generatedExperts ? { generatedExperts: overrides.generatedExperts } : {}),
   });
@@ -169,21 +159,6 @@ test('prompt cannot use an allowed workspaceId to target another workspace sessi
     sessionId: 's2', workspaceId: 'ws-a', content: [{ type: 'text', text: 'run' }],
   }, { signal: new AbortController().signal, requestId: 'req-1' }), { code: 'workspace_forbidden' });
   assert.equal(calls.some(([method]) => method === 'prompt'), false);
-});
-
-test('ordinary remote prompt rejects retired or unknown Expert Session before Host admission', async () => {
-  const checks: string[] = [];
-  const { adapter, calls } = setup({
-    async assertOrdinaryPromptAllowed(sessionId, workspaceId) {
-      checks.push(`${sessionId}:${workspaceId}`);
-      throw Object.assign(new Error('legacy Expert session'), { code: 'legacy_expert_retired' });
-    },
-  });
-  await assert.rejects(adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a',
-    content: [{ type: 'text', text: 'do not submit' }] },
-  { signal: new AbortController().signal, requestId: 'old-prompt' }), { code: 'legacy_expert_retired' });
-  assert.deepEqual(checks, ['s1:ws-a']);
-  assert.equal(calls.some(([kind]) => kind === 'prompt'), false);
 });
 
 test('prompt preserves DSH request semantics and AbortSignal', async () => {
@@ -771,6 +746,15 @@ test('transcript rejects a workspace claim that does not own the session', async
   );
 });
 
+test('transcript fails closed instead of using process cwd when the default Environment is missing', async () => {
+  const { adapter, workspaces } = setup();
+  workspaces[0].defaultEnvironmentId = 'missing';
+  await assert.rejects(
+    adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal: new AbortController().signal }),
+    { code: 'workspace_forbidden' },
+  );
+});
+
 test('transcript mounts a present delivery on the final assistant message of the same turn', async () => {
   const records = [
     { type: 'event' as const, event: { type: 'turn/start', seq: 1, time: 1_000, data: { turn: 1 } } },
@@ -956,6 +940,37 @@ test('transcript projects user attachments and fetches their durable Host bytes'
   assert.deepEqual(uploaded, ids);
 });
 
+test('attachment fetch rebuilds a missing declaration index after Connector reload', async () => {
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 7, time: 7_000, data: {
+      id: 'u-7', role: 'user', source: { kind: 'user' },
+      content: [{ type: 'image', attachment: {
+        attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 10, height: 10,
+      } }],
+    } } },
+  ];
+  const attachmentId = attachmentID('s1', 'message', 7, 0);
+  const uploaded: string[] = [];
+  let eventReads = 0;
+  const { adapter } = setup({
+    attachments: {
+      async readBytes() { throw new Error('message attachments must not use workspace paths'); },
+      async readMessage() { return new Uint8Array([1, 2, 3]); },
+      async upload({ attachmentId: uploadedId }) { uploaded.push(uploadedId); },
+    },
+    controller: { async events() { eventReads += 1; return { cursor: 7, records, hasMore: false }; } },
+  });
+
+  const fetched = await adapter['attachment.fetch'](
+    { sessionId: 's1', workspaceId: 'ws-a', attachmentId },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(fetched.status, 'ready');
+  assert.deepEqual(uploaded, [attachmentId]);
+  assert.equal(eventReads, 1, 'only the lazy transcript recovery reads events');
+});
+
 test('attachment-only user messages remain in the mobile transcript', async () => {
   const records = [
     { type: 'event' as const, event: { type: 'user/message', seq: 8, time: 8_000, data: {
@@ -1071,20 +1086,6 @@ test('cold Session queue null fails closed without treating it as empty or updat
   assert.equal(updates, 0);
 });
 
-test('expert admission and ordinary Connector prompt share one Session serial queue', async () => {
-  const { adapter, calls } = setup();
-  let release: (() => void) | undefined;
-  const expert = adapter.runExpertPromptSerialized('s1', () => new Promise<void>((resolve) => { release = resolve; }));
-  await new Promise(setImmediate);
-  const ordinary = adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a', content: [{ type: 'text', text: 'ordinary' }] },
-    { signal: new AbortController().signal, requestId: 'ordinary-locked' });
-  await new Promise(setImmediate);
-  assert.equal(calls.some(([method]) => method === 'prompt'), false);
-  assert.ok(release); release();
-  await expert; await ordinary;
-  assert.equal(calls.filter(([method]) => method === 'prompt').length, 1);
-});
-
 test('generated expert directory authorizes workspace read and transcripts expose rejection state', async () => {
   const listed: string[] = [];
   const revision = 'a'.repeat(64);
@@ -1171,23 +1172,13 @@ test('generated expert prompt verifies the revision before prefixing the exact c
   assert.equal(calls.filter((call) => call[0] === 'prompt').length, before);
 });
 
-test('generated expert prompt runs the retired-session guard and supports attachment-only content', async () => {
+test('generated expert prompt supports attachment-only content', async () => {
   const revision = 'a'.repeat(64);
   const service = {
     async list() { return { experts: [], unavailableCount: 0 }; },
     async check(_name: string, currentRevision: string) { return { revision: currentRevision }; },
     rejection: () => null,
   };
-  const blocked = setup({
-    generatedExperts: service,
-    assertOrdinaryPromptAllowed: async () => { throw new Error('retired expert session'); },
-  });
-  await assert.rejects(blocked.adapter['generated-expert.prompt']({
-    sessionId: 's1', workspaceId: 'ws-a', mode: 'queue',
-    content: [{ type: 'text', text: '请审查' }], expert: { name: 'code-reviewer', revision },
-  }, { signal: new AbortController().signal, requestId: 'legacy-guard' }), /retired expert session/);
-  assert.equal(blocked.calls.filter((call) => call[0] === 'prompt').length, 0);
-
   const attachments = setup({
     generatedExperts: service,
     promptAttachments: {

@@ -8,8 +8,8 @@ import {
   getMobileGeneratedExperts,
   getMobileSessions,
   getMobileSessionModel,
+  getMobileSessionSync,
   getSessionPreset,
-  getSessionExpert,
   getMobileTranscript,
   getMobileMessageFeedback,
   getMobileOwnedDevices,
@@ -29,8 +29,6 @@ import {
   nextMobileSpeechPlayback,
   stopMobileSpeechPlayback,
 } from './mobile-api';
-
-const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
 
 test('native speech ASR API streams bounded base64 chunks and preserves paid request ids', async (t) => {
   const originalFetch = globalThis.fetch;
@@ -214,20 +212,6 @@ test('session preset query accepts only the two known ready presets', async (t) 
   }
 });
 
-test('legacy Expert projection remains a scoped read-only query', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  const urls: string[] = [];
-  globalThis.fetch = async (input) => {
-    urls.push(String(input));
-    return new Response(JSON.stringify({ sessionId: 'ses-1', workspaceId: 'ws-1', status: 'ready', current: mobileExpert }), { status: 200 });
-  };
-  const projection = await getSessionExpert('https://connect.example.com', 'token', 'ses-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
-  assert.deepEqual(projection.current, mobileExpert);
-  assert.match(urls[0] ?? '', /\/v1\/mobile\/sessions\/ses-1\/expert\?deviceId=dev-1&workspaceId=ws-1$/);
-  assert.equal(urls.length, 1);
-});
-
 test('mobile transcript preserves delivered attachments and delivery-only messages', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -285,6 +269,50 @@ test('mobile transcript preserves delivered attachments and delivery-only messag
     state: 'ready',
     sha256: '9f2c0123456789abcdef',
   }]);
+});
+
+test('mobile session sync preserves high-water and history cursors independently', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requested = '';
+  globalThis.fetch = async (input) => {
+    requested = String(input);
+    return new Response(JSON.stringify({
+      sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+      mode: 'delta', messages: [], throughSeq: 42, hasMore: false,
+      projectionVersion: 1, active: false, historyCursor: 'before-30', historyHasMore: true,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const result = await getMobileSessionSync('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1', afterSeq: 41, limit: 100,
+  });
+  const url = new URL(requested);
+  assert.equal(url.pathname, '/v1/mobile/sessions/sess-1/sync');
+  assert.equal(url.searchParams.get('afterSeq'), '41');
+  assert.equal(url.searchParams.get('limit'), '100');
+  assert.equal(result.throughSeq, 42);
+  assert.equal(result.historyCursor, 'before-30');
+  assert.equal(result.historyHasMore, true);
+});
+
+test('mobile session sync rejects invalid cursor and pagination metadata', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const invalid of [
+    { throughSeq: -1 },
+    { projectionVersion: 0 },
+    { hasMore: 'false' },
+    { historyCursor: '' },
+  ]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+      mode: 'delta', messages: [], throughSeq: 42, hasMore: false,
+      projectionVersion: 1, active: false, ...invalid,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    await assert.rejects(getMobileSessionSync('https://connect.example.com', 'mobile-token', 'sess-1', {
+      deviceId: 'dev-1', workspaceId: 'ws-1',
+    }));
+  }
 });
 
 test('mobile transcript keeps folded tool steps and their turn metadata', async (t) => {

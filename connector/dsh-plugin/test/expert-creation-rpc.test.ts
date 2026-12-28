@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { apply } from '../src/index.js';
 import type { HostContext, HostModelController, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
+import { fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
   description: '审阅方案', profession: '质量顾问' });
@@ -70,7 +71,7 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
     sessionController: controller(),
     modelController: modelController(() => catalogFailure, () => defaultAvailable),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
-    workspaceRegistry: { list: () => [] },
+    workspaceRegistry: fixtureWorkspaceRegistry(),
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },
     webServer: { register(value) { route = value; return () => {}; } },
     get(name) {
@@ -192,15 +193,6 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
     agentMd: '# ' + 'a'.repeat(64 * 1024 - 2),
   }, 'owner');
   assert.equal(large.ok, true, 'a valid 64 KiB role must fit its Owner RPC envelope');
-  for (const endpoint of ['expert.draft.upsert', 'expert.personal.save', 'expert.draft.prepare',
-    'expert.submission.submit', 'expert.catalog.list', 'expert.catalog.install', 'expert.local.list',
-    'expert.session.prompt'] as const) {
-    const result = await invoke(route, endpoint, {}, 'owner');
-    assert.equal(result.ok, false, `${endpoint} must not reach legacy storage or Server`);
-    assert.equal(result.error?.code, 'method_not_supported');
-    const unauthorized = await invoke(route, endpoint, {}, 'remote');
-    assert.equal(unauthorized.error?.code, 'remote-access/denied');
-  }
   const detail = await invoke(route, 'expert.creation.get', { name: 'quality-mentor' }, 'owner');
   assert.equal((detail.value as { agentMd: string }).agentMd, '# Role');
   assert.equal((detail.value as { avatar: { status: string } }).avatar.status, 'default');
