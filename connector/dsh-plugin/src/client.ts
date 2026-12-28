@@ -577,9 +577,22 @@ window.__ModuleLoader__.load({
           } catch { /* An unreadable status never invents a refusal; the last answer stands. */ }
           finally { polling = false; }
         };
-        void load();
-        const poll = setInterval(() => void load(), 3_000);
-        return () => { active = false; clearInterval(poll); };
+        const doc = typeof document === 'undefined' ? undefined : document;
+        let poll: ReturnType<typeof setInterval> | undefined;
+        const syncVisibility = (): void => {
+          if (poll !== undefined) clearInterval(poll);
+          poll = undefined;
+          if (doc?.hidden) return;
+          void load();
+          poll = setInterval(() => void load(), 3_000);
+        };
+        syncVisibility();
+        doc?.addEventListener('visibilitychange', syncVisibility);
+        return () => {
+          active = false;
+          if (poll !== undefined) clearInterval(poll);
+          doc?.removeEventListener('visibilitychange', syncVisibility);
+        };
       }, [ctx, sessionId]);
       const current = rejection?.sessionId === sessionId ? rejection : null;
       if (current === null || (dismissed?.sessionId === sessionId && dismissed.at === current.at)) return null;

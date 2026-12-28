@@ -1,6 +1,48 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+test('expert refusal notice stops polling while hidden and refreshes on return', async () => {
+  const client = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
+  const notice = client.match(/^( *)function ExpertInvocationNotice\([\s\S]*?^\1\}/m)?.[0];
+  assert.ok(notice);
+  const doc = Object.assign(new EventTarget(), { hidden: true });
+  const timers = new Set<() => void>();
+  const calls: string[] = [];
+  let cleanup: (() => void) | undefined;
+  runInNewContext(`${notice}\nExpertInvocationNotice({ ctx: {}, sessionId: 'test' })`, {
+    document: doc,
+    useState: (value: unknown) => [value, () => {}],
+    useEffect(effect: () => () => void) { cleanup = effect(); },
+    call(_: unknown, method: string) { calls.push(method); return { rejected: null }; },
+    setInterval(fn: () => void, ms: number) { assert.equal(ms, 3000); timers.add(fn); return fn; },
+    clearInterval(fn: () => void) { timers.delete(fn); },
+  });
+  assert.ok(cleanup);
+  assert.equal(timers.size, 0);
+  assert.equal(calls.length, 0);
+  const visibility = (hidden: boolean) => {
+    doc.hidden = hidden;
+    doc.dispatchEvent(new Event('visibilitychange'));
+  };
+  visibility(false);
+  assert.deepEqual(calls, ['expert.invocation.status']);
+  assert.equal(timers.size, 1);
+  await Promise.resolve();
+  timers.forEach(tick => tick());
+  assert.equal(calls.length, 2);
+  visibility(true);
+  assert.equal(timers.size, 0);
+  await Promise.resolve();
+  visibility(false);
+  assert.equal(calls.length, 3);
+  cleanup();
+  await Promise.resolve();
+  visibility(false);
+  assert.equal(timers.size, 0);
+  assert.equal(calls.length, 3);
+});
 
 test('generated expert dialog inserts a short semantic chip with revision-bound slash serialization', async () => {
   const [client, host] = await Promise.all([
