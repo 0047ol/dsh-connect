@@ -75,6 +75,22 @@ export type MobileAccessOverview = {
   desktops: MobileDesktopAccess[];
 };
 
+/** A desktop owned by the signed-in user, independent of workspace visibility. */
+export type MobileOwnedDevice = {
+  deviceId: string;
+  deviceName: string;
+  connectorVersion: string;
+  status: string;
+  online: boolean;
+  lastSeenAt?: string;
+  visibleWorkspaceCount: number;
+  totalWorkspaceCount: number;
+};
+
+export type MobileOwnedDeviceList = {
+  devices: MobileOwnedDevice[];
+};
+
 export type MobileWorkspaceView = {
   deviceId: string;
   deviceName: string;
@@ -126,29 +142,6 @@ export type MobileSessionPreset = {
   workspaceId: string;
   agentPreset?: 'standard' | 'cordis';
   status: 'ready' | 'unknown';
-};
-
-export type ExpertRef = {
-  expertId: string;
-  version: string;
-  sha256: string;
-};
-
-export type SessionExpertRef = ExpertRef & {
-  effectiveFromTurn: number;
-  selectionSeq: number;
-};
-
-/** Host Session Log projection; clear flags explicitly mean ordinary assistant. */
-export type SessionExpert = {
-  sessionId: string;
-  workspaceId: string;
-  status: 'ready' | 'unknown';
-  current?: SessionExpertRef;
-  pending?: SessionExpertRef;
-  currentClear?: true;
-  pendingClear?: true;
-  error?: string;
 };
 
 /** Display-safe projection of one file a session declared for delivery. */
@@ -319,6 +312,42 @@ export type MobileTranscript = {
   turnEndSeq?: number;
   truncated?: boolean;
   expertRejected?: MobileExpertRejection;
+};
+
+/** Mode of GET /v1/mobile/sessions/{sessionId}/sync. */
+export type MobileSessionSyncMode = 'snapshot' | 'delta';
+
+/**
+ * Response of GET /v1/mobile/sessions/{sessionId}/sync (MobileSessionSyncResponse on the wire).
+ * The Connector's session.sync projection omits route identity; Server adds it here.
+ *
+ * - `messages` are complete projection upserts keyed by `(sessionId, seq)`, sorted by persistent
+ *   `seq`. `seq` values may be non-contiguous, and `assistant.stream` coordinates must never be mixed in.
+ * - `throughSeq` is the inclusive DSH Session Log high-water mark covered by this response (not
+ *   `max(message.seq)`), so an empty `messages` array can still advance `throughSeq`.
+ * - `mode` is `snapshot` for first load, cold start, or unprovable continuity from `afterSeq`, and
+ *   `delta` only when continuous coverage from `afterSeq` through `throughSeq` is proven.
+ * - If `projectionVersion` changes, clear this session's cached messages and sync state and rebuild
+ *   from snapshot before applying further deltas.
+ * - `hasMore` only indicates remaining forward delta pages; `historyCursor`/`historyHasMore` only
+ *   indicate backward older-history pagination (never mix the two).
+ */
+export type MobileSessionSyncResult = Pick<
+  MobileTranscript,
+  'sessionId' | 'deviceId' | 'workspaceId' | 'active' | 'turnEndSeq' | 'truncated' | 'expertRejected'
+> & {
+  mode: MobileSessionSyncMode;
+  messages: MobileMessage[];
+  /** Non-negative persistent DSH log high-water mark covered by this response (next afterSeq). */
+  throughSeq: number;
+  /** True only when more forward delta pages remain after throughSeq. */
+  hasMore: boolean;
+  /** Projection version (>=1); on change clear this session's cache and rebuild from snapshot. */
+  projectionVersion: number;
+  /** Opaque cursor for loading older messages backward only (e.g. /messages cursor). */
+  historyCursor?: string;
+  /** True only when older history exists behind historyCursor; never forward delta pages. */
+  historyHasMore?: boolean;
 };
 
 export type MobileModelSelection = {

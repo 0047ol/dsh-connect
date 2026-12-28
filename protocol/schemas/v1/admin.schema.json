@@ -225,6 +225,11 @@
         "deviceName": {"type": "string", "minLength": 1, "maxLength": 256},
         "fingerprint": {"type": "string", "minLength": 1},
         "connectorVersion": {"type": "string"},
+        "ownerUserId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional owning account; legacy unowned devices omit this field."
+        },
         "status": {
           "type": "string",
           "enum": ["waiting_desktop_authorization", "online", "offline", "revoked"]
@@ -296,7 +301,7 @@
         "sourceIp": {"type": "string", "minLength": 1},
         "details": {
           "type": "object",
-          "description": "Optional access-policy snapshots or expert lifecycle metadata. No credential material, manifest text, role text, prompt or review-reason prose is present.",
+          "description": "Optional access-policy snapshots, expert lifecycle metadata or invitationId correlation. No credential material, invitation code, manifest text, role text, prompt or review-reason prose is present.",
           "properties": {
             "before": {"$ref": "#/$defs/AccessPolicy"},
             "after": {"$ref": "#/$defs/AccessPolicy"},
@@ -305,6 +310,7 @@
             "version": {"type": "string", "minLength": 1, "maxLength": 128},
             "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
             "submissionRequestId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
             "status": {"type": "string", "enum": ["submitted", "published", "rejected", "withdrawn"]},
             "revision": {"type": "integer", "format": "int64", "minimum": 1},
             "clearExpert": {"const": true, "description": "Explicit ordinary-assistant selection; emitted only when true. No prompt text is included."}
@@ -763,12 +769,211 @@
         "attachmentsMode": {"type": "string", "enum": ["off", "read", "readwrite"]},
         "maxAttachmentBytes": {"type": "integer", "format": "int64", "minimum": 1},
         "attachmentTTLSeconds": {"type": "integer", "minimum": 1},
-        "goVersion": {"type": "string", "minLength": 1},
-        "databaseDialect": {"type": "string", "enum": ["postgres", "sqlite"]},
+        "goVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Legacy compatibility field name for the Rust Server build-time rustc version (for example rustc 1.100.1). Frontends display this value as 'Rust version'."
+        },
+        "databaseDialect": {"type": "string", "enum": ["postgres"]},
         "databaseConnected": {"type": "boolean"},
         "generatedAt": {"type": "string", "format": "date-time"}
       },
       "additionalProperties": false
+    },
+    "AdminSystemMetrics": {
+      "type": "object",
+      "description": "Latest cached current-process resource snapshot for GET /v1/admin/system-metrics. Only the current dsh-connect-server main process is measured, excluding PostgreSQL, Connector, preview-worker, and host-wide metrics. Invariant: status is warming_up if and only if cpuUsagePercent is null, and in that case sampleWindowMs is also null. threadCount being null never changes status.",
+      "required": [
+        "status",
+        "sampledAt",
+        "sampleWindowMs",
+        "processStartedAt",
+        "uptimeSeconds",
+        "cpuUsagePercent",
+        "logicalCpuCount",
+        "memoryRssBytes",
+        "threadCount"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["ok", "warming_up"],
+          "description": "ok when a CPU window is available; warming_up iff cpuUsagePercent is null. Sampling failures, terminated samplers, and stale snapshots (>15s server monotonic age) use 503 ErrorResponse instead."
+        },
+        "sampledAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Wall-clock timestamp when the background sampler completed this immutable snapshot; never rewritten to the HTTP response time."
+        },
+        "sampleWindowMs": {
+          "description": "Measured monotonic milliseconds between two sample completion points; null while warming_up and >=1 when non-null.",
+          "anyOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "null"}
+          ]
+        },
+        "processStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Current server process start time; changes when the process restarts."
+        },
+        "uptimeSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "floor(sampledAt - processStartedAt) in whole seconds."
+        },
+        "cpuUsagePercent": {
+          "description": "Process CPU usage normalized as clamp(Process::cpu_usage() / logicalCpuCount, 0, 100) using sysinfo-visible CPUs, not cgroup quota; null during warming_up.",
+          "anyOf": [
+            {"type": "number", "minimum": 0, "maximum": 100},
+            {"type": "null"}
+          ]
+        },
+        "logicalCpuCount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The exact sysinfo System.cpus().len() denominator used for this CPU calculation."
+        },
+        "memoryRssBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Current process resident set size in bytes (excluding swap and virtual memory size)."
+        },
+        "threadCount": {
+          "description": "Current process total thread count, or null on platforms where sysinfo cannot collect it; null does not change status.",
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreviewWorkerMetrics": {
+      "type": "object",
+      "description": "Full Preview Worker main-process and conversion-slot metrics branch of GET /v1/admin/preview-worker/metrics (Rust Server extension). Invariants: status is warming_up iff cpuUsagePercent is null (and sampleWindowMs is then null); threadCount null never changes status; activeJobs <= maxConcurrency and maxConcurrency >= 1 are enforced by Worker and Server runtime validation. CPU/RSS measure only the Worker main process, excluding LibreOffice child processes.",
+      "required": [
+        "status",
+        "workerVersion",
+        "sampledAt",
+        "processStartedAt",
+        "uptimeSeconds",
+        "cpuUsagePercent",
+        "logicalCpuCount",
+        "memoryRssBytes",
+        "threadCount",
+        "sampleWindowMs",
+        "activeJobs",
+        "queuedJobs",
+        "maxConcurrency"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["ok", "warming_up"],
+          "description": "Sampling state only (not conversion success rate or overall service health): ok when a CPU window is available; warming_up iff cpuUsagePercent is null and sampleWindowMs is null."
+        },
+        "workerVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Worker build package version (CARGO_PKG_VERSION), e.g. 0.4.1."
+        },
+        "sampledAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Wall-clock timestamp when the Worker background sampler wrote this immutable snapshot; never rewritten by HTTP handlers."
+        },
+        "processStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Current Worker main process start time; changes when the Worker restarts."
+        },
+        "uptimeSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Whole seconds of uptime derived from floor(sampledAt - processStartedAt) at the snapshot."
+        },
+        "cpuUsagePercent": {
+          "description": "Worker main-process CPU usage normalized by logicalCpuCount and clamped to [0, 100]; null while warming_up. Excludes LibreOffice child processes.",
+          "anyOf": [
+            {"type": "number", "minimum": 0, "maximum": 100},
+            {"type": "null"}
+          ]
+        },
+        "logicalCpuCount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The sysinfo System.cpus().len() denominator used for the CPU normalization."
+        },
+        "memoryRssBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Worker main-process resident set size in bytes (excluding swap, virtual memory size, and LibreOffice child processes)."
+        },
+        "threadCount": {
+          "description": "Worker main-process thread count, or null on platforms where thread counting is unsupported; null does not change status.",
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        },
+        "sampleWindowMs": {
+          "description": "Measured monotonic milliseconds between Worker sample completion points; null while warming_up and >= 1 when non-null.",
+          "anyOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "null"}
+          ]
+        },
+        "activeJobs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Jobs currently holding a conversion slot (input write, LibreOffice conversion, result read, and cancel cleanup). Cross-field invariant activeJobs <= maxConcurrency is enforced at runtime by Worker and Server rather than standard JSON Schema."
+        },
+        "queuedJobs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Requests that passed Worker auth/input validation and are waiting for a concurrency slot. activeJobs + queuedJobs is not a transactional sum; only individual non-negativity and activeJobs <= maxConcurrency are guaranteed."
+        },
+        "maxConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Effective Worker conversion slot count (default 2, range 1..64). Cross-field invariant activeJobs <= maxConcurrency is enforced at runtime by Worker and Server."
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreviewWorkerMetricsNotConfigured": {
+      "type": "object",
+      "description": "Status-only 200 branch when Server has no Preview Worker URL/token configured (no upstream request is made). PDF passthrough preview remains unaffected.",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["not_configured"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreviewWorkerMetricsUnsupported": {
+      "type": "object",
+      "description": "Status-only 200 branch when the configured Worker answers 404 on the authenticated internal /internal/metrics path (older Worker without metrics extension).",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["unsupported"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AdminPreviewWorkerMetricsResponse": {
+      "description": "Bare JSON 200 response for GET /v1/admin/preview-worker/metrics: exactly one of full metrics, not_configured, or unsupported.",
+      "oneOf": [
+        {"$ref": "#/$defs/PreviewWorkerMetrics"},
+        {"$ref": "#/$defs/PreviewWorkerMetricsNotConfigured"},
+        {"$ref": "#/$defs/PreviewWorkerMetricsUnsupported"}
+      ]
     }
   }
 }

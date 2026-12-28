@@ -1,0 +1,85 @@
+[workspace]
+members = [
+    "crates/adapter",
+    "crates/app",
+    "crates/cli",
+    "crates/domain",
+    "crates/infrastructure",
+    "crates/preview-worker",
+    "crates/process-metrics",
+    "crates/protocol",
+    "crates/server",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.4.1"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+repository = "https://github.com/lxy-app/dsh-connect"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+bcrypt = "0.17"
+clap = { version = "4", features = ["derive"] }
+config = { version = "0.15", default-features = false, features = ["toml"] }
+data-encoding = "2"
+percent-encoding = "2"
+dsh-connect-adapter = { path = "crates/adapter", version = "0.4.1" }
+dsh-connect-app = { path = "crates/app", version = "0.4.1" }
+dsh-connect-domain = { path = "crates/domain", version = "0.4.1" }
+dsh-connect-infrastructure = { path = "crates/infrastructure", version = "0.4.1" }
+dsh-connect-process-metrics = { path = "crates/process-metrics", version = "0.4.1" }
+dsh-connect-protocol = { path = "crates/protocol", version = "0.4.1" }
+http-body-util = "0.1"
+hex = "0.4"
+httpdate = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rustix = { version = "1.1", features = ["process"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["migrate", "postgres", "runtime-tokio-rustls", "time"] }
+subtle = "2"
+sysinfo = "=0.34.2"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tempfile = "3"
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.3"
+hmac = "0.12"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-pki-types = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "ring"] }
+webpki-roots = "1"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "stream"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "deny"

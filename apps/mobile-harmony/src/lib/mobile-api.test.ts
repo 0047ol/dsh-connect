@@ -5,9 +5,9 @@ import {
   createMobileSession,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileOwnedDevices,
   getMobileSessionModel,
   getSessionPreset,
-  getSessionExpert,
   getMobileTranscript,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
@@ -18,8 +18,6 @@ import {
   MobileApiError,
   selectMobileSessionModel,
 } from './mobile-api';
-
-const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
 
 test('mobile session create posts only the supported grant-scoped fields', async (t) => {
   const originalFetch = globalThis.fetch;
@@ -106,20 +104,6 @@ test('session preset query validates identity and keeps unknown distinct from st
     });
     await assert.rejects(getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' }));
   }
-});
-
-test('legacy Expert projection remains a scoped read-only query', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  const urls: string[] = [];
-  globalThis.fetch = async (input) => {
-    urls.push(String(input));
-    return new Response(JSON.stringify({ sessionId: 'ses-1', workspaceId: 'ws-1', status: 'ready', current: mobileExpert }), { status: 200 });
-  };
-  const projection = await getSessionExpert('https://connect.example.com', 'token', 'ses-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
-  assert.deepEqual(projection.current, mobileExpert);
-  assert.match(urls[0] ?? '', /\/v1\/mobile\/sessions\/ses-1\/expert\?deviceId=dev-1&workspaceId=ws-1$/);
-  assert.equal(urls.length, 1);
 });
 
 test('mobile transcript preserves delivered attachments and delivery-only messages', async (t) => {
@@ -415,6 +399,36 @@ test('user access policies become a read-only active permission view', async (t)
     scopes: ['read', 'prompt'],
     status: 'active',
   });
+});
+
+test('owned desktop inventory uses Mobile Bearer and preserves visibility counts', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  let authorization = '';
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    return new Response(JSON.stringify({
+      devices: [{
+        deviceId: 'dev-owned',
+        deviceName: 'My workstation',
+        connectorVersion: '1.2.0',
+        status: 'active',
+        online: true,
+        lastSeenAt: '2026-12-19T12:00:00.000Z',
+        visibleWorkspaceCount: 0,
+        totalWorkspaceCount: 4,
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const result = await getMobileOwnedDevices('https://connect.example.com/', 'mobile-token');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/devices');
+  assert.equal(authorization, 'Bearer mobile-token');
+  assert.equal(result.devices[0]?.visibleWorkspaceCount, 0);
+  assert.equal(result.devices[0]?.totalWorkspaceCount, 4);
+  assert.equal(result.devices[0]?.lastSeenAt, '2026-12-19T12:00:00.000Z');
 });
 
 test('workspace responses do not require a device grant id', async (t) => {

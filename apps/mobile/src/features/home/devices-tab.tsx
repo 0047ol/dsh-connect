@@ -14,7 +14,7 @@ import { useAppTheme } from '@/hooks/use-app-theme';
 import { formatScopes } from '@shared/lib/format';
 import { orderWorkspaces } from '@shared/lib/workspace-order';
 import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
-import type { MobileDesktopAccess } from '@shared/types/mobile';
+import type { MobileHomeDesktop } from '@shared/lib/mobile-home';
 
 export function DevicesTab({
   desktops,
@@ -22,12 +22,14 @@ export function DevicesTab({
   refreshing,
   onRefresh,
 }: {
-  desktops: MobileDesktopAccess[];
+  desktops: MobileHomeDesktop[];
   onOpenSessions: (deviceId: string) => void;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
   const theme = useAppTheme();
+  const owned = desktops.filter((desktop) => desktop.ownership === 'owned');
+  const shared = desktops.filter((desktop) => desktop.ownership === 'shared');
 
   return (
     <ScrollView
@@ -41,31 +43,42 @@ export function DevicesTab({
         <Text style={[styles.title, { color: theme.text }]}>设备</Text>
         <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
           {desktops.length === 0
-            ? '当前账号没有可访问的桌面'
+            ? '还没有接入桌面'
             : `${desktops.length} 台桌面 · ${desktops.filter((desktop) => desktop.online).length} 台在线`}
         </Text>
       </View>
 
       <View style={[styles.explain, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
-        <Text style={[styles.explainTitle, { color: theme.text }]}>账号权限</Text>
-        <Text style={[styles.explainStep, { color: theme.textSecondary }]}>桌面、工作区和操作权限由 Server 按用户访问策略统一下发。</Text>
-        <Text style={[styles.explainStep, { color: theme.textSecondary }]}>如需调整权限，请联系管理员；策略更新后下拉刷新即可。</Text>
+        <Text style={[styles.explainTitle, { color: theme.text }]}>个人接入</Text>
+        <Text style={[styles.explainStep, { color: theme.textSecondary }]}>在 Web 端接入自己的桌面后，即使暂时没有可见空间，设备也会保留在“我的设备”中。</Text>
+        <Text style={[styles.explainStep, { color: theme.textSecondary }]}>其他账号共享给你的桌面会单独列出；空间与动作以当前有效权限为准。</Text>
       </View>
 
       {desktops.length === 0 ? (
         <EmptyState
-          title="没有可访问的桌面"
-          description="当前账号访问策略没有可访问的桌面或工作区。"
-          secondary="请联系管理员为账号配置访问策略。"
+          title="接入你的第一台桌面"
+          description="在 Web 端登录同一账号，按个人接入指引安装并连接 DSH Connect。"
+          secondary="接入完成后回到本页下拉刷新，无需联系管理员。"
         />
       ) : (
-        desktops.map((desktop) => (
-          <DesktopCard
-            key={desktop.deviceId}
-            desktop={desktop}
-            onOpenSessions={onOpenSessions}
-          />
-        ))
+        <>
+          {owned.length > 0 ? (
+            <View style={styles.group}>
+              <Text style={[styles.groupTitle, { color: theme.textSecondary }]}>我的设备 · {owned.length}</Text>
+              {owned.map((desktop) => (
+                <DesktopCard key={desktop.deviceId} desktop={desktop} onOpenSessions={onOpenSessions} />
+              ))}
+            </View>
+          ) : null}
+          {shared.length > 0 ? (
+            <View style={styles.group}>
+              <Text style={[styles.groupTitle, { color: theme.textSecondary }]}>共享设备 · {shared.length}</Text>
+              {shared.map((desktop) => (
+                <DesktopCard key={desktop.deviceId} desktop={desktop} onOpenSessions={onOpenSessions} />
+              ))}
+            </View>
+          ) : null}
+        </>
       )}
     </ScrollView>
   );
@@ -75,13 +88,14 @@ function DesktopCard({
   desktop,
   onOpenSessions,
 }: {
-  desktop: MobileDesktopAccess;
+  desktop: MobileHomeDesktop;
   onOpenSessions: (deviceId: string) => void;
 }) {
   const theme = useAppTheme();
   const grant = desktop.grant;
   const { order } = useWorkspaceOrder(desktop.deviceId);
   const workspaces = orderWorkspaces(grant?.workspaces ?? [], order);
+  const hasVisibleWorkspaces = desktop.visibleWorkspaceCount > 0 || workspaces.length > 0;
 
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -106,9 +120,14 @@ function DesktopCard({
       <View style={[styles.divider, { borderColor: theme.border }]} />
 
       <View style={styles.row}>
-        <Text style={[styles.rowLabel, { color: theme.textSecondary }]}>访问状态</Text>
-        <StatusBadge label="账号已授权" tone="success" />
+        <Text style={[styles.rowLabel, { color: theme.textSecondary }]}>设备来源</Text>
+        <StatusBadge label={desktop.ownership === 'owned' ? '我的' : '共享'} tone={desktop.ownership === 'owned' ? 'accent' : 'neutral'} />
       </View>
+
+      <Text style={[styles.scopeText, { color: theme.textSecondary }]}>
+        可见空间 {desktop.visibleWorkspaceCount}
+        {desktop.ownership === 'owned' ? ` / 总空间 ${desktop.totalWorkspaceCount ?? '—'}` : ''}
+      </Text>
 
       {grant ? (
         <View style={styles.granted}>
@@ -123,9 +142,15 @@ function DesktopCard({
         </View>
       ) : null}
 
+      {!hasVisibleWorkspaces ? (
+        <Text style={[styles.pendingHint, { color: theme.textSecondary }]}>当前没有可见空间。请在 Web 端恢复至少一个空间的可见性后下拉刷新。</Text>
+      ) : null}
+
       <View style={styles.actions}>
         <ActionButton
           label="查看会话"
+          disabled={!hasVisibleWorkspaces}
+          accessibilityHint={hasVisibleWorkspaces ? '仅显示这台设备的会话' : '没有可见空间，请先在 Web 端恢复空间可见性'}
           onPress={() => onOpenSessions(desktop.deviceId)}
           style={styles.action}
         />
@@ -169,6 +194,14 @@ const styles = StyleSheet.create({
   explainStep: {
     fontSize: Typography.body,
     lineHeight: 21,
+  },
+  group: {
+    gap: 10,
+  },
+  groupTitle: {
+    fontSize: Typography.body,
+    lineHeight: 20,
+    fontWeight: '700',
   },
   card: {
     borderWidth: 1,

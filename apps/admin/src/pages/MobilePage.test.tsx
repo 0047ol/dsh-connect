@@ -9,6 +9,8 @@ const apiMocks = vi.hoisted(() => ({
   users: vi.fn(),
   mobileDevices: vi.fn(),
   revokeMobileDevice: vi.fn(),
+  meMobileDevices: vi.fn(),
+  meRevokeMobileDevice: vi.fn(),
 }));
 
 const useAuthMock = vi.hoisted(() => vi.fn());
@@ -22,6 +24,11 @@ vi.mock('../api/client', async (importOriginal) => {
       users: apiMocks.users,
       mobileDevices: apiMocks.mobileDevices,
       revokeMobileDevice: apiMocks.revokeMobileDevice,
+    },
+    meApi: {
+      ...actual.meApi,
+      mobileDevices: apiMocks.meMobileDevices,
+      revokeMobileDevice: apiMocks.meRevokeMobileDevice,
     },
   };
 });
@@ -51,10 +58,10 @@ const device: MobileDevice = {
   updatedAt: '2026-01-01T00:00:00Z',
 };
 
-function renderPanel() {
+function renderPanel(personal = false) {
   return render(
     <AntApp>
-      <MobileDevicesPanel />
+      <MobileDevicesPanel personal={personal} />
     </AntApp>,
   );
 }
@@ -63,6 +70,8 @@ beforeEach(() => {
   apiMocks.users.mockReset();
   apiMocks.mobileDevices.mockReset();
   apiMocks.revokeMobileDevice.mockReset();
+  apiMocks.meMobileDevices.mockReset();
+  apiMocks.meRevokeMobileDevice.mockReset();
   useAuthMock.mockReset();
   useAuthMock.mockReturnValue({
     user: admin,
@@ -74,6 +83,8 @@ beforeEach(() => {
   apiMocks.users.mockResolvedValue([admin]);
   apiMocks.mobileDevices.mockResolvedValue([device]);
   apiMocks.revokeMobileDevice.mockResolvedValue({ status: 'revoked' });
+  apiMocks.meMobileDevices.mockResolvedValue([device]);
+  apiMocks.meRevokeMobileDevice.mockResolvedValue({ status: 'revoked' });
 });
 
 it('shows login devices without phone pairing or pairing-code controls', async () => {
@@ -104,4 +115,23 @@ it('revokes only the selected login device and tells the user to sign in again',
     expect(apiMocks.revokeMobileDevice).toHaveBeenCalledWith(device.mobileDeviceId);
   });
   expect(apiMocks.mobileDevices).toHaveBeenCalledTimes(2);
+});
+
+it('personal mode loads and revokes only through self endpoints without a fake current badge', async () => {
+  const user = userEvent.setup();
+  renderPanel(true);
+
+  expect(await screen.findByText(device.deviceName)).toBeInTheDocument();
+  expect(screen.queryByText('所属用户')).not.toBeInTheDocument();
+  expect(screen.getByText(/不标记“当前设备”/)).toBeInTheDocument();
+  expect(apiMocks.meMobileDevices).toHaveBeenCalledTimes(1);
+  expect(apiMocks.users).not.toHaveBeenCalled();
+  expect(apiMocks.mobileDevices).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: /吊\s*销/ }));
+  expect(await screen.findByText(/其他手机和当前 Web 会话不受影响/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /^(?:OK|确\s*定)$/ }));
+  await waitFor(() => expect(apiMocks.meRevokeMobileDevice).toHaveBeenCalledWith(device.mobileDeviceId));
+  expect(apiMocks.revokeMobileDevice).not.toHaveBeenCalled();
+  expect(apiMocks.meMobileDevices).toHaveBeenCalledTimes(2);
 });

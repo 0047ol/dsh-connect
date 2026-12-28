@@ -1,6 +1,7 @@
-import type { MobileAccessOverview, MobileSessionList } from '../types/mobile';
+import type { MobileAccessOverview, MobileOwnedDeviceList, MobileSessionList } from '../types/mobile';
 
 export interface MobileOverviewAndSessionsSettlement {
+  readonly ownedDevices: PromiseSettledResult<MobileOwnedDeviceList>;
   readonly overview: PromiseSettledResult<MobileAccessOverview>;
   readonly sessions: PromiseSettledResult<MobileSessionList>;
 }
@@ -13,11 +14,17 @@ export async function settleMobileOverviewAndSessions(
   overviewRequest: Promise<MobileAccessOverview>,
   sessionsRequest: Promise<MobileSessionList>,
   publish: {
+    readonly ownedDevices?: (value: MobileOwnedDeviceList) => void;
     readonly overview: (value: MobileAccessOverview) => void;
     readonly sessions: (value: MobileSessionList) => void;
   },
+  ownedDevicesRequest: Promise<MobileOwnedDeviceList> = Promise.resolve({ devices: [] }),
 ): Promise<MobileOverviewAndSessionsSettlement> {
-  const [overview, sessions] = await Promise.allSettled([
+  const [ownedDevices, overview, sessions] = await Promise.allSettled([
+    ownedDevicesRequest.then((value) => {
+      publish.ownedDevices?.(value);
+      return value;
+    }),
     overviewRequest.then((value) => {
       publish.overview(value);
       return value;
@@ -27,5 +34,5 @@ export async function settleMobileOverviewAndSessions(
       return value;
     }),
   ]);
-  return { overview, sessions };
+  return { ownedDevices, overview, sessions };
 }

@@ -17,12 +17,14 @@ import type {
   SessionPresetGetParams,
   SessionPromptParams,
   SessionAttachmentFetchParams,
+  SessionSyncParams,
   GeneratedExpertListParams,
   SessionGeneratedExpertPromptParams,
   SessionTranscriptParams,
   SessionUnfollowParams,
 } from './host-session-adapter.js';
 import type { InteractionBridge, InteractionRespondParams } from './interaction-bridge.js';
+import { sessionSyncInput } from './input-validation.js';
 import { protocolError, RequestCache } from './request-cache.js';
 import type { NativeSpeechBridge } from './native-speech.js';
 import { NATIVE_SPEECH_METHODS } from './native-speech.js';
@@ -32,6 +34,7 @@ const METHODS = new Set([
   'session.create',
   'session.page',
   'session.transcript',
+  'session.sync',
   'session.prompt',
   'session.model.catalog',
   'session.model.select',
@@ -46,12 +49,11 @@ const METHODS = new Set([
   'session.cancel',
   'session.attachment.fetch',
   'expert.generated.list', 'session.generated-expert.prompt',
-  'expert.local.list', 'session.expert.get', 'session.expert.prompt',
   'interaction.respond',
   ...NATIVE_SPEECH_METHODS,
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'sync' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -68,6 +70,7 @@ export interface CommandHost {
   create?(params: SessionCreateParams, context: CommandContext): ReturnType<HostMethod>;
   page?(params: SessionPageParams, context: CommandContext): ReturnType<HostMethod>;
   transcript?(params: SessionTranscriptParams, context: CommandContext): ReturnType<HostMethod>;
+  sync?(params: SessionSyncParams, context: CommandContext): ReturnType<HostMethod>;
   prompt?(params: SessionPromptParams, context: CommandContext): ReturnType<HostMethod>;
   'model.catalog'?(params: SessionModelCatalogParams, context: CommandContext): ReturnType<HostMethod>;
   'model.select'?(params: SessionModelSelectParams, context: CommandContext): ReturnType<HostMethod>;
@@ -86,18 +89,9 @@ export interface CommandHost {
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
 }
 
-type ExpertMethod = 'expert.local.list' | 'session.expert.get' | 'session.expert.prompt';
-
-export interface ExpertCommandHost {
-  'expert.local.list'?(params: UnknownRecord, context: CommandContext): unknown;
-  'session.expert.get'?(params: UnknownRecord, context: CommandContext): unknown;
-  'session.expert.prompt'?(params: UnknownRecord, context: CommandContext): unknown;
-}
-
 export interface CommandHandlerOptions {
   readonly transport: MessageTransport;
   readonly host: CommandHost;
-  readonly experts?: ExpertCommandHost;
   readonly interactions?: Pick<InteractionBridge, 'respond'>;
   readonly speech?: Pick<NativeSpeechBridge, 'execute'>;
   readonly cache?: RequestCache;
@@ -110,7 +104,6 @@ export interface CommandHandlerOptions {
 export class CommandHandler {
   readonly #transport: MessageTransport;
   readonly #host: CommandHost;
-  readonly #experts: ExpertCommandHost | undefined;
   readonly #cache: RequestCache;
   readonly #interactions: Pick<InteractionBridge, 'respond'> | undefined;
   readonly #speech: Pick<NativeSpeechBridge, 'execute'> | undefined;
@@ -119,10 +112,9 @@ export class CommandHandler {
   #diagnosticSequence = 0;
   readonly #controllers = new Map<string, AbortController>();
 
-  constructor({ transport, host, experts, interactions, speech, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
+  constructor({ transport, host, interactions, speech, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
     this.#transport = transport;
     this.#host = host;
-    this.#experts = experts;
     this.#interactions = interactions;
     this.#speech = speech;
     this.#cache = cache;
@@ -228,11 +220,6 @@ export class CommandHandler {
         if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
         return await handler.call(this.#host, params as GeneratedExpertListParams, context);
       }
-      if (isExpertMethod(command.method)) {
-        const handler = this.#experts?.[command.method];
-        if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
-        return await handler.call(this.#experts, params as UnknownRecord, context);
-      }
       switch (method) {
         case 'list':
           return await this.#executeList(params as SessionListParams, context, command.method, listTrace, listState);
@@ -242,6 +229,9 @@ export class CommandHandler {
           return await this.#requireMethod('page', command.method).call(this.#host, params as SessionPageParams, context);
         case 'transcript':
           return await this.#requireMethod('transcript', command.method).call(this.#host, params as SessionTranscriptParams, context);
+        case 'sync':
+          return await this.#requireMethod('sync', command.method)
+            .call(this.#host, sessionSyncInput(params), context);
         case 'prompt':
           return await this.#requireMethod('prompt', command.method).call(this.#host, params as SessionPromptParams, context);
         case 'generated-expert.prompt':
@@ -360,10 +350,6 @@ function listSendErrorCategory(error: unknown): 'payload_too_large' | 'connector
     case 'connector_offline': return 'connector_offline';
     default: return 'other';
   }
-}
-
-function isExpertMethod(value: string): value is ExpertMethod {
-  return value === 'expert.local.list' || value === 'session.expert.get' || value === 'session.expert.prompt';
 }
 
 function isCommand(value: unknown): value is CommandMessage {

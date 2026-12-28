@@ -13,7 +13,7 @@ import {
 } from 'antd';
 import { ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { adminApi, ApiError } from '../api/client';
+import { adminApi, ApiError, meApi } from '../api/client';
 import type { AdminUser, MobileDevice } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { formatRelative } from '../utils/format';
@@ -25,7 +25,7 @@ const statusMeta: Record<string, { color: string; label: string }> = {
   revoked: { color: 'default', label: '已吊销' },
 };
 
-export function MobileDevicesPanel() {
+export function MobileDevicesPanel({ personal = false }: { personal?: boolean }) {
   const { message } = AntApp.useApp();
   const { user } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -33,7 +33,7 @@ export function MobileDevicesPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const canManage = user?.role === 'owner' || user?.role === 'admin';
+  const canManage = personal || user?.role === 'owner' || user?.role === 'admin';
   const canView = canManage || user?.role === 'auditor';
 
   const load = useCallback(async () => {
@@ -44,7 +44,10 @@ export function MobileDevicesPanel() {
     setLoading(true);
     setError(null);
     try {
-      const [userList, deviceList] = await Promise.all([adminApi.users(), adminApi.mobileDevices()]);
+      const [userList, deviceList] = await Promise.all([
+        personal ? Promise.resolve([]) : adminApi.users(),
+        personal ? meApi.mobileDevices() : adminApi.mobileDevices(),
+      ]);
       setUsers(userList);
       setDevices(deviceList);
     } catch (cause) {
@@ -52,7 +55,7 @@ export function MobileDevicesPanel() {
     } finally {
       setLoading(false);
     }
-  }, [canView]);
+  }, [canView, personal]);
 
   useEffect(() => {
     void load();
@@ -60,7 +63,7 @@ export function MobileDevicesPanel() {
 
   const revoke = async (target: MobileDevice) => {
     try {
-      await adminApi.revokeMobileDevice(target.mobileDeviceId);
+      await (personal ? meApi : adminApi).revokeMobileDevice(target.mobileDeviceId);
       message.success('手机登录凭据已吊销');
       await load();
     } catch (cause) {
@@ -81,7 +84,7 @@ export function MobileDevicesPanel() {
         </div>
       ),
     },
-    {
+    ...(personal ? [] : [{
       title: '所属用户',
       dataIndex: 'userId',
       key: 'userId',
@@ -90,15 +93,11 @@ export function MobileDevicesPanel() {
         return owner ? (
           <div>
             <div>{owner.displayName}</div>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {owner.email}
-            </Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>{owner.email}</Text>
           </div>
-        ) : (
-          <Text code>{userId}</Text>
-        );
+        ) : <Text code>{userId}</Text>;
       },
-    },
+    }]),
     {
       title: '平台',
       dataIndex: 'platform',
@@ -143,7 +142,9 @@ export function MobileDevicesPanel() {
       render: (_, row) => (
         <Popconfirm
           title="吊销这台手机？"
-          description="该手机的全部 Access/Refresh Token 立即失效，需要重新登录。"
+          description={personal
+            ? '该手机的全部 Access/Refresh Token 立即失效，需要重新登录；其他手机和当前 Web 会话不受影响。'
+            : '该手机的全部 Access/Refresh Token 立即失效，需要重新登录。'}
           okButtonProps={{ danger: true }}
           onConfirm={() => void revoke(row)}
           disabled={!canManage || row.status === 'revoked'}
@@ -175,7 +176,9 @@ export function MobileDevicesPanel() {
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, gap: 16 }}>
-        <Text type="secondary">管理手机登录设备；访问权限由用户访问策略与桌面开放范围共同决定</Text>
+        <Text type="secondary">
+          {personal ? '仅显示当前账号的手机登录设备' : '管理手机登录设备；访问权限由用户访问策略与桌面开放范围共同决定'}
+        </Text>
         <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
           刷新
         </Button>
@@ -187,6 +190,15 @@ export function MobileDevicesPanel() {
           showIcon
           message="无法加载手机设备"
           description={error}
+          style={{ marginBottom: 16 }}
+        />
+      ) : null}
+
+      {personal ? (
+        <Alert
+          type="info"
+          showIcon
+          title="当前 Web 会话与手机设备没有可判断的对应关系，因此不标记“当前设备”。吊销仅作用于你选择的手机。"
           style={{ marginBottom: 16 }}
         />
       ) : null}

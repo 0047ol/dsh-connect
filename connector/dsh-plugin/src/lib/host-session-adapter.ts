@@ -9,8 +9,10 @@ import type {
   LlmRuntime,
   ModelCatalog,
   ModelSelection,
+  SessionEventEntry,
   SessionController,
   SessionFollowFrame,
+  SessionPage,
   SessionSummary,
   SessionWireEvent,
   SessionWireHeader,
@@ -43,7 +45,8 @@ import { attachmentID, extractAttachmentCandidates, extractMessageAttachmentCand
 import type { AttachmentCandidate, MessageAttachmentCandidate } from './attachment-extract.js';
 import { AttachmentFetcher, guessKind, guessMime } from './attachment-fetch.js';
 import type { AttachmentByteReader, AttachmentUploader, MessageAttachmentByteReader } from './attachment-fetch.js';
-import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE } from './attachment-policy.js';
+import type { AttachmentDiagnosticSink } from './attachment-diagnostics.js';
+import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE, ATTACHMENT_ERROR_UNKNOWN } from './attachment-policy.js';
 import { CursorJournal } from './cursor-journal.js';
 import {
   feedbackDeleteInput,
@@ -54,6 +57,7 @@ import {
   pageInput,
   presetGetInput,
   promptInput,
+  sessionSyncInput,
   generatedExpertListInput,
   generatedExpertRefInput,
   sessionAddress,
@@ -67,6 +71,7 @@ import type {
   SessionFeedbackPutInputParams,
   SessionModelCatalogInputParams,
   SessionModelSelectInputParams,
+  SessionSyncInputParams,
 } from './input-validation.js';
 import { PromptAttachmentAdmitter } from './prompt-attachments.js';
 import type { AttachmentByteDownloader } from './prompt-attachments.js';
@@ -80,6 +85,7 @@ import { generatedExpertSkillName } from './generated-expert-skill-provider.js';
 import { SessionListPager } from './session-list-pager.js';
 import type { SessionListPage } from './session-list-pager.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
+import { workspaceMainDirectory } from './workspace-directory.js';
 
 export interface SessionListParams {
   readonly cursor?: string;
@@ -151,6 +157,24 @@ export interface TranscriptResult {
   readonly turnEndSeq?: number;
   readonly truncated?: boolean;
   readonly expertRejected?: { readonly reason: GeneratedExpertRejection; readonly at: number };
+}
+
+export type SessionSyncParams = SessionSyncInputParams;
+
+export const SESSION_SYNC_PROJECTION_VERSION = 1;
+
+export interface SessionSyncResult {
+  readonly mode: 'snapshot' | 'delta';
+  readonly messages: TranscriptMessage[];
+  readonly throughSeq: number;
+  readonly hasMore: boolean;
+  readonly projectionVersion: typeof SESSION_SYNC_PROJECTION_VERSION;
+  readonly active: boolean;
+  readonly turnEndSeq?: number;
+  readonly truncated?: boolean;
+  readonly expertRejected?: { readonly reason: GeneratedExpertRejection; readonly at: number };
+  readonly historyCursor?: string;
+  readonly historyHasMore?: boolean;
 }
 
 export interface SessionPromptParams extends PromptInputParams {
@@ -269,8 +293,6 @@ export interface HostSessionAdapterOptions {
   readonly attachments?: AttachmentWiring;
   /** Turns Server-verified phone attachment ids into DSH prompt receipts. */
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
-  /** Optional retired Expert guard; called under the per-Session prompt lock before Host admission. */
-  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
   /** Read-only generated-expert labels; display failures never block a transcript. */
   readonly expertDisplay?: {
     project(text: string): Promise<TranscriptExpertDisplay | undefined>;
@@ -285,6 +307,7 @@ export interface AttachmentWiring {
   readonly readBytes: AttachmentByteReader;
   readonly readMessage?: MessageAttachmentByteReader;
   readonly upload: AttachmentUploader;
+  readonly diagnostic?: AttachmentDiagnosticSink;
   readonly maxBytes?: number;
   readonly allowOutsideWorkspace?: boolean;
   readonly toolAllowlist?: readonly string[];
@@ -303,7 +326,7 @@ interface ExternalSessionEvent {
   readonly data: TransportEnvelope;
 }
 
-/** DSH 0.3 Host adapter. All version-specific Session calls stay in this file. */
+/** DSH 0.4 Host adapter. All version-specific Session calls stay in this file. */
 export class HostSessionAdapter {
   readonly #controller: SessionController;
   readonly #modelController: HostModelController;
@@ -319,7 +342,6 @@ export class HostSessionAdapter {
   readonly #attachmentIndex: AttachmentIndex | undefined;
   readonly #attachmentFetcher: AttachmentFetcher | undefined;
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
-  readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
   readonly #expertDisplay: HostSessionAdapterOptions['expertDisplay'];
   readonly #generatedExperts: HostSessionAdapterOptions['generatedExperts'];
   #sessions = new Map<string, string>();
@@ -340,7 +362,6 @@ export class HostSessionAdapter {
     messageFeedback,
     attachments,
     promptAttachments,
-    assertOrdinaryPromptAllowed,
     expertDisplay,
     generatedExperts,
   }: HostSessionAdapterOptions) {
@@ -358,7 +379,6 @@ export class HostSessionAdapter {
     this.#promptAttachments = promptAttachments === undefined
       ? undefined
       : new PromptAttachmentAdmitter({ uploads: promptAttachments.uploads, download: promptAttachments.downloads });
-    this.#assertOrdinaryPromptAllowed = assertOrdinaryPromptAllowed;
     this.#expertDisplay = expertDisplay;
     this.#generatedExperts = generatedExperts;
     if (attachments) {
@@ -368,6 +388,7 @@ export class HostSessionAdapter {
         readBytes: attachments.readBytes,
         ...(attachments.readMessage ? { readMessage: attachments.readMessage } : {}),
         upload: attachments.upload,
+        ...(attachments.diagnostic ? { diagnostic: attachments.diagnostic } : {}),
         maxBytes: attachments.maxBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES,
         resolveWorkspaceRoot: (_sessionId, workspaceId) => this.#workspaceRoot(workspaceId),
       });
@@ -404,7 +425,7 @@ export class HostSessionAdapter {
           && this.#sessions.get(summary.sessionId) === summary.workspaceId, params.pageBytes);
     }
     if (allowed.size === 0) return { sessions: [] };
-    // DSH 0.3's SessionListRequest only accepts cursor. Filter the complete
+    // DSH 0.4's SessionListRequest only accepts cursor. Filter the complete
     // Host result here so an unsupported hint never broadens the query.
     const page = await this.#controller.list({ cursor: params.cursor }, signal);
     signal.throwIfAborted();
@@ -465,6 +486,278 @@ export class HostSessionAdapter {
     const workspaceId = await this.#authorizeSession(sessionId, 'read', params.workspaceId);
     const running = await this.#sessionRunning(sessionId, signal);
     const result = await this.#controller.events(pageInput(params), signal);
+    return this.#projectTranscriptWindow({
+      sessionId,
+      workspaceId,
+      records: result.records,
+      hostHasMore: result.hasMore,
+      running,
+      signal,
+    });
+  }
+
+  /**
+   * Read-only `session.sync`. Snapshot reuses the exact transcript projection on
+   * one observed Host page; delta pages backward through `controller.events` under
+   * a pinned cut and is returned only when every persistent seq in
+   * `(afterSeq, throughSeq]` is provably present with complete context.
+   */
+  async sync(
+    params: SessionSyncParams,
+    { signal }: { readonly signal: AbortSignal },
+  ): Promise<SessionSyncResult> {
+    const input = sessionSyncInput(params);
+    const sessionId = sessionAddress(input.sessionId).sessionId;
+    const workspaceId = await this.#authorizeSession(sessionId, 'read', input.workspaceId);
+    const running = await this.#sessionRunning(sessionId, signal);
+    if (input.afterSeq !== undefined) {
+      const delta = await this.#syncDelta(sessionId, workspaceId, input.afterSeq, input.limit, running, signal);
+      if (delta !== null) return delta;
+    }
+    return this.#syncSnapshot(sessionId, workspaceId, input.limit, running, signal);
+  }
+
+  async #syncSnapshot(
+    sessionId: string,
+    workspaceId: string,
+    limit: number,
+    running: boolean | undefined,
+    signal: AbortSignal,
+  ): Promise<SessionSyncResult> {
+    const result = await this.#controller.events({ address: sessionAddress(sessionId), maxMessages: limit }, signal);
+    const projected = await this.#projectTranscriptWindow({
+      sessionId,
+      workspaceId,
+      records: result.records,
+      hostHasMore: result.hasMore,
+      running,
+      signal,
+    });
+    return {
+      mode: 'snapshot',
+      messages: projected.messages,
+      throughSeq: nonNegativeCursor(result.cursor),
+      hasMore: false,
+      projectionVersion: SESSION_SYNC_PROJECTION_VERSION,
+      active: projected.active,
+      ...(projected.turnEndSeq === undefined ? {} : { turnEndSeq: projected.turnEndSeq }),
+      ...(projected.truncated === undefined ? {} : { truncated: projected.truncated }),
+      ...(projected.expertRejected === undefined ? {} : { expertRejected: projected.expertRejected }),
+      ...(projected.nextCursor === undefined ? {} : { historyCursor: projected.nextCursor }),
+      historyHasMore: projected.hasMore,
+    };
+  }
+
+  /**
+   * Returns null whenever continuous persistent-log coverage cannot be proven
+   * within the bounded delta page budget; the caller then serves a snapshot.
+   * Reads at most MAX_SYNC_DELTA_PAGES Host event pages so a following snapshot
+   * fallback keeps the whole command within MAX_SYNC_HOST_PAGES event reads.
+   */
+  async #syncDelta(
+    sessionId: string,
+    workspaceId: string,
+    afterSeq: number,
+    limit: number,
+    running: boolean | undefined,
+    signal: AbortSignal,
+  ): Promise<SessionSyncResult | null> {
+    const address = sessionAddress(sessionId);
+    const first = await this.#controller.events({ address, maxMessages: limit }, signal);
+    signal.throwIfAborted();
+    if (!isSessionEventPage(first)) return null;
+    const upperCut = first.cursor;
+    if (upperCut <= afterSeq) {
+      // The observed log cut is at or below afterSeq, proving no newer persistent
+      // events exist. Never advance throughSeq past the observed Host cursor.
+      const projected = await this.#projectTranscriptWindow({
+        sessionId,
+        workspaceId,
+        records: first.records,
+        hostHasMore: false,
+        running,
+        signal,
+      });
+      return syncDeltaResult(projected, [], nonNegativeCursor(upperCut), false);
+    }
+
+    const targetStartSeq = afterSeq + 1;
+    const targetEndSeq = Math.min(upperCut, afterSeq + limit);
+    const collected = new Map<number, SessionEventEntry>();
+    let minCollectedSeq: number | null = null;
+    const triedBeforeSeqs = new Set<number>();
+    let pagesRead = 0;
+    let currentRecords: readonly SessionEventEntry[] = first.records;
+
+    while (true) {
+      signal.throwIfAborted();
+      const ingested = ingestPageRecords(collected, currentRecords);
+      if (!ingested.valid) return null;
+      if (ingested.minSeq !== null) {
+        minCollectedSeq = minCollectedSeq === null ? ingested.minSeq : Math.min(minCollectedSeq, ingested.minSeq);
+      }
+      pagesRead += 1;
+
+      const floor = contiguousRunFloor(collected, targetEndSeq);
+      const targetCovered = floor !== null && floor <= targetStartSeq;
+      if (targetCovered && floor !== null) {
+        const windowRecords: SessionEventEntry[] = [];
+        for (let seq = floor; seq <= targetEndSeq; seq += 1) {
+          const record = collected.get(seq);
+          if (record === undefined) return null;
+          windowRecords.push(record);
+        }
+        const attempt = await this.#tryProjectDelta(
+          sessionId, workspaceId, afterSeq, targetEndSeq, upperCut, windowRecords, running, signal,
+        );
+        if (attempt !== 'need-context') return attempt;
+      }
+
+      if (pagesRead >= MAX_SYNC_DELTA_PAGES) return null;
+      // Host has no afterSeq. Extend the contiguous run ending at targetEndSeq via
+      // exclusive beforeSeq=floor, or fetch the window ending right at targetEndSeq.
+      const candidates = floor !== null
+        ? [floor]
+        : [targetEndSeq + 1, ...(minCollectedSeq !== null ? [minCollectedSeq] : [])];
+      const nextBeforeSeq = candidates.find((seq) => seq > 0 && !triedBeforeSeqs.has(seq));
+      if (nextBeforeSeq === undefined) return null;
+      triedBeforeSeqs.add(nextBeforeSeq);
+
+      let nextPage: SessionPage;
+      try {
+        nextPage = await this.#controller.events({
+          address,
+          throughSeq: upperCut,
+          beforeSeq: nextBeforeSeq,
+          maxMessages: limit,
+        }, signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return null;
+      }
+      signal.throwIfAborted();
+      if (!isSessionEventPage(nextPage)) return null;
+      currentRecords = nextPage.records;
+    }
+  }
+
+  /**
+   * Projects one contiguous record run through the exact transcript projection,
+   * then keeps only seq > afterSeq items. Context before afterSeq only needs the
+   * turn markers (exact turn ordinal fold) and still-open tool calls (exact tool
+   * correlation): neither produces a message, so transcript budget trimming is
+   * spent only on delta messages. Returns 'need-context' when a newer tool result
+   * lacks its tool call in the run (more backward context may help), or null when
+   * budget/attachment trimming would make the delta incomplete.
+   */
+  async #tryProjectDelta(
+    sessionId: string,
+    workspaceId: string,
+    afterSeq: number,
+    throughSeq: number,
+    upperCut: number,
+    runRecords: readonly SessionEventEntry[],
+    running: boolean | undefined,
+    signal: AbortSignal,
+  ): Promise<SessionSyncResult | 'need-context' | null> {
+    const turnContext: SessionEventEntry[] = [];
+    const pendingContextCalls = new Map<string, SessionEventEntry>();
+    const deltaRecords: SessionEventEntry[] = [];
+    for (const record of runRecords) {
+      const event = record.event;
+      if (event.seq > afterSeq) {
+        deltaRecords.push(record);
+        continue;
+      }
+      if (event.type === 'turn/start' || event.type === 'turn/end') {
+        turnContext.push(record);
+        continue;
+      }
+      if (event.type === 'tool/call') {
+        const data = isRecord(event.data) ? event.data : {};
+        if (typeof data.callId === 'string' && data.callId) pendingContextCalls.set(data.callId, record);
+        continue;
+      }
+      if (event.type === 'tool/result') {
+        const data = isRecord(event.data) ? event.data : {};
+        const payload = isRecord(data.message) ? data.message : data;
+        if (typeof payload.toolCallId === 'string' && payload.toolCallId) pendingContextCalls.delete(payload.toolCallId);
+      }
+    }
+    const contextPrefix = [...turnContext, ...pendingContextCalls.values()]
+      .sort((left, right) => left.event.seq - right.event.seq);
+    const compactRecords = [...contextPrefix, ...deltaRecords];
+
+    const openToolCalls = new Set<string>();
+    for (const record of compactRecords) {
+      const event = record.event;
+      if (event.type === 'tool/call') {
+        const data = isRecord(event.data) ? event.data : {};
+        if (typeof data.callId === 'string' && data.callId) openToolCalls.add(data.callId);
+        continue;
+      }
+      if (event.type === 'tool/result') {
+        const data = isRecord(event.data) ? event.data : {};
+        const payload = isRecord(data.message) ? data.message : data;
+        const callId = typeof payload.toolCallId === 'string' ? payload.toolCallId : '';
+        if (!callId) continue;
+        if (openToolCalls.has(callId)) openToolCalls.delete(callId);
+        else return 'need-context';
+      }
+    }
+
+    const projected = await this.#projectTranscriptWindow({
+      sessionId,
+      workspaceId,
+      records: compactRecords,
+      hostHasMore: false,
+      running,
+      signal,
+    });
+    if (projected.truncated || projected.hasMore) return null;
+
+    const messages = projected.messages.filter((message) => message.seq > afterSeq);
+    messages.sort((left, right) => left.seq - right.seq);
+
+    if (this.#attachments) {
+      const deliveredIds = new Set<string>();
+      for (const message of messages) {
+        for (const attachment of message.attachments ?? []) deliveredIds.add(attachment.attachmentId);
+      }
+      const wiring = this.#attachments;
+      const candidates = extractAttachmentCandidates(compactRecords, {
+        sessionId,
+        ...(wiring.toolAllowlist ? { toolAllowlist: wiring.toolAllowlist } : {}),
+      });
+      for (const candidate of candidates) {
+        if (candidate.seq <= afterSeq) continue;
+        const id = attachmentID(sessionId, candidate.source, candidate.seq, candidate.index);
+        if (!deliveredIds.has(id)) return null;
+      }
+    }
+
+    return syncDeltaResult(projected, messages, throughSeq, throughSeq < upperCut);
+  }
+
+  /**
+   * Shared transcript projection over one Host event window. `hostHasMore` is the
+   * backward-history flag of that window (never forward sync progress).
+   */
+  async #projectTranscriptWindow({
+    sessionId,
+    workspaceId,
+    records,
+    hostHasMore,
+    running,
+    signal,
+  }: {
+    readonly sessionId: string;
+    readonly workspaceId: string;
+    readonly records: readonly SessionEventEntry[];
+    readonly hostHasMore: boolean;
+    readonly running: boolean | undefined;
+    readonly signal: AbortSignal;
+  }): Promise<TranscriptResult> {
     const messages: TranscriptMessage[] = [];
     const messageTurns = new WeakMap<TranscriptMessage, number>();
     const workspaceRoot = this.#workspaceRoot(workspaceId);
@@ -475,7 +768,7 @@ export class HostSessionAdapter {
     let currentTurn = 0;
     let nextTurn = 1;
 
-    for (const record of result.records) {
+    for (const record of records) {
       const event = record.event;
       const seq = Number(event.seq);
       if (event.type === 'turn/start') {
@@ -596,15 +889,15 @@ export class HostSessionAdapter {
       truncated = true;
     }
     if (this.#attachments) {
-      await this.#attachDeclarations(sessionId, workspaceId, result.records, visible, messageTurns, signal);
+      await this.#attachDeclarations(sessionId, workspaceId, records, visible, messageTurns, signal);
     }
     const budget = fitTranscriptBudget(visible);
     visible = budget.messages;
     truncated = truncated || budget.truncated;
     const droppedOlder = firstVisible > 0 || budget.droppedMessages;
-    const firstRecordSeq = result.records[0]?.event.seq;
+    const firstRecordSeq = records[0]?.event.seq;
     const cursorSeq = visible[0]?.seq ?? firstRecordSeq;
-    const hasMore = result.hasMore || droppedOlder;
+    const hasMore = hostHasMore || droppedOlder;
     const expertRejected = this.#generatedExperts?.rejection(sessionId) ?? null;
     return {
       messages: visible,
@@ -643,11 +936,10 @@ export class HostSessionAdapter {
     if (!this.#generatedExperts) {
       throw protocolError('method_not_supported', 'Generated experts are unavailable in this Connector');
     }
-    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
     return this.#serializeSession(sessionId, async () => {
       await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
       signal.throwIfAborted();
-      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
       const prompt = promptInput(params, requestId);
       if (prompt.mode !== 'queue') {
         throw protocolError('invalid_request', 'Generated expert prompts require queue mode');
@@ -679,11 +971,10 @@ export class HostSessionAdapter {
     { signal, requestId }: { readonly signal: AbortSignal; readonly requestId: string },
   ): Promise<TransportEnvelope> {
     const sessionId = sessionAddress(params.sessionId).sessionId;
-    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
     return this.#serializeSession(sessionId, async () => {
       await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
       signal.throwIfAborted();
-      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
       const prompt = promptInput(params, requestId);
       const admitted = this.#promptAttachments === undefined
         ? promptRequestWithoutAttachments(prompt)
@@ -691,12 +982,6 @@ export class HostSessionAdapter {
       const result = await this.#controller.prompt({ ...prompt, content: admitted }, signal);
       return { ...result, sessionId, requestId, status: 'accepted' };
     });
-  }
-
-  /** Expert admission uses the same per-Session queue as ordinary Connector prompts/model changes. */
-  async runExpertPromptSerialized<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
-    sessionAddress(sessionId);
-    return this.#serializeSession(sessionId, operation);
   }
 
   async 'model.catalog'(
@@ -928,7 +1213,7 @@ export class HostSessionAdapter {
     }
     const sessionId = sessionAddress(params.sessionId).sessionId;
     await this.#authorizeSession(sessionId, 'cancel', params.workspaceId);
-    // Host cancel is intentionally synchronous in DSH 0.3 and has no signal.
+    // Host cancel is intentionally synchronous in DSH 0.4 and has no signal.
     return this.#controller.cancel({ sessionId });
   }
 
@@ -1180,7 +1465,17 @@ export class HostSessionAdapter {
     if (!/^att_[A-Za-z0-9_-]{8,64}$/.test(attachmentId)) {
       throw protocolError('invalid_request', 'attachmentId is required');
     }
-    const result = await this.#attachmentFetcher.fetch({ sessionId, attachmentId }, { signal });
+    const fetch = () => this.#attachmentFetcher!.fetch({ sessionId, attachmentId }, { signal });
+    let result;
+    try {
+      result = await fetch();
+    } catch (error) {
+      if (errorCode(error) !== ATTACHMENT_ERROR_UNKNOWN || signal.aborted) throw error;
+      // Connector reloads clear the in-memory declaration index. Rebuild this
+      // Session once instead of making a phone refresh a mandatory recovery step.
+      await this.transcript({ sessionId, ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}) }, { signal });
+      result = await fetch();
+    }
     const envelope: TransportEnvelope = {
       status: result.status,
       bytes: result.bytes,
@@ -1403,7 +1698,16 @@ export class HostSessionAdapter {
 
   #workspaceRoot(workspaceId: string): string {
     const workspace = this.#workspaceRegistry.list().find((entry) => entry.id === workspaceId);
-    return workspace?.path ?? '';
+    if (!workspace) throw protocolError('workspace_forbidden', 'Session has no current workspace');
+    let root: string;
+    try {
+      root = workspaceMainDirectory(this.#workspaceRegistry, workspace);
+    } catch {
+      throw protocolError('workspace_forbidden', 'Workspace default environment is unavailable');
+    }
+    // Never let an absent root resolve through process.cwd() in attachment/path helpers.
+    if (!root) throw protocolError('workspace_forbidden', 'Workspace default environment is unavailable');
+    return root;
   }
 
   #refreshWorkspaces(): void {
@@ -1551,7 +1855,7 @@ function throwMessageFeedbackResult(result: unknown): never {
   invalidMessageFeedbackResponse();
 }
 
-/** DSH 0.3 rejects Session-resolution failures instead of returning a feedback business result. */
+/** DSH 0.4 rejects Session-resolution failures instead of returning a feedback business result. */
 async function invokeMessageFeedback(operation: () => Promise<unknown>): Promise<unknown> {
   try {
     return await operation();
@@ -1596,6 +1900,69 @@ const DEFAULT_MAX_ATTACHMENT_BYTES = 20 << 20;
 const MAX_MESSAGE_CHARS = 4_000;
 const MAX_TOOL_SUMMARY_CHARS = 120;
 const MAX_TOOL_DURATION_MS = 24 * 60 * 60 * 1_000;
+
+// Reserve one of the four bounded Host event reads for a snapshot fallback, so
+// session.sync never exceeds four controller.events() calls in any outcome.
+const MAX_SYNC_HOST_PAGES = 4;
+const MAX_SYNC_DELTA_PAGES = MAX_SYNC_HOST_PAGES - 1;
+
+function nonNegativeCursor(value: number): number {
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function isSessionEventPage(page: unknown): page is SessionPage {
+  return isRecord(page)
+    && Array.isArray(page.records)
+    && typeof page.cursor === 'number'
+    && Number.isSafeInteger(page.cursor)
+    && page.cursor >= -1;
+}
+
+function ingestPageRecords(
+  collected: Map<number, SessionEventEntry>,
+  records: readonly SessionEventEntry[],
+): { readonly valid: boolean; readonly minSeq: number | null } {
+  let minSeq: number | null = null;
+  for (const record of records) {
+    if (!isRecord(record) || record.type !== 'event' || !isRecord(record.event)) {
+      return { valid: false, minSeq: null };
+    }
+    const seq = record.event.seq;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) {
+      return { valid: false, minSeq: null };
+    }
+    collected.set(seq, record);
+    if (minSeq === null || seq < minSeq) minSeq = seq;
+  }
+  return { valid: true, minSeq };
+}
+
+/** Lowest seq of the unbroken integer run present in `collected` ending at `anchorSeq`. */
+function contiguousRunFloor(collected: ReadonlyMap<number, SessionEventEntry>, anchorSeq: number): number | null {
+  if (!collected.has(anchorSeq)) return null;
+  let floor = anchorSeq;
+  while (floor > 0 && collected.has(floor - 1)) floor -= 1;
+  return floor;
+}
+
+function syncDeltaResult(
+  projected: TranscriptResult,
+  messages: TranscriptMessage[],
+  throughSeq: number,
+  hasMore: boolean,
+): SessionSyncResult {
+  return {
+    mode: 'delta',
+    messages,
+    throughSeq,
+    hasMore,
+    projectionVersion: SESSION_SYNC_PROJECTION_VERSION,
+    active: projected.active,
+    ...(projected.turnEndSeq === undefined ? {} : { turnEndSeq: projected.turnEndSeq }),
+    ...(projected.truncated === undefined ? {} : { truncated: projected.truncated }),
+    ...(projected.expertRejected === undefined ? {} : { expertRejected: projected.expertRejected }),
+  };
+}
 
 function truncate(value: string, limit = MAX_MESSAGE_CHARS): string {
   if (limit <= 0) return '';

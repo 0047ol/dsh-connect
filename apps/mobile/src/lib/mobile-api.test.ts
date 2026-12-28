@@ -8,10 +8,11 @@ import {
   getMobileGeneratedExperts,
   getMobileSessions,
   getMobileSessionModel,
+  getMobileSessionSync,
   getSessionPreset,
-  getSessionExpert,
   getMobileTranscript,
   getMobileMessageFeedback,
+  getMobileOwnedDevices,
   putMobileMessageFeedback,
   deleteMobileMessageFeedback,
   getMobileWorkspaceModel,
@@ -28,8 +29,6 @@ import {
   nextMobileSpeechPlayback,
   stopMobileSpeechPlayback,
 } from './mobile-api';
-
-const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
 
 test('native speech ASR API streams bounded base64 chunks and preserves paid request ids', async (t) => {
   const originalFetch = globalThis.fetch;
@@ -59,7 +58,7 @@ test('native speech ASR API streams bounded base64 chunks and preserves paid req
   assert.equal(requests.every((request) => request.authorization === 'Bearer token'), true);
 });
 
-test('native speech playback uses persistent message identity and one-frame pull requests', async (t) => {
+test('native speech playback uses persistent message identity and bounded two-frame pull requests', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const requests: { url: string; body: Record<string, unknown> }[] = [];
@@ -70,15 +69,15 @@ test('native speech playback uses persistent message identity and one-frame pull
     const payload = url.endsWith('/start')
       ? { playbackId: 'tts-1', sampleRate: 24000, segmentCount: 1, dispatchBelowMs: 15000, voice: 'stella' }
       : url.endsWith('/next')
-        ? { frames: ['AQA='], done: true, segmentIndex: 1 }
+        ? { frames: ['AQA=', 'AgA='], done: true, segmentIndex: 1 }
         : { stopped: true, absent: false };
     return new Response(JSON.stringify(payload), { status: 200 });
   };
   const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
   await startMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, sessionId: 'sess-1', messageId: 'assistant-1', requestId: 'start-tts' });
   const next = await nextMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1', requestId: 'next-tts' });
-  assert.deepEqual(next.frames, ['AQA=']);
-  assert.equal(requests[1]?.body.maxFrames, 1);
+  assert.deepEqual(next.frames, ['AQA=', 'AgA=']);
+  assert.equal(requests[1]?.body.maxFrames, 2);
   assert.equal(requests[1]?.body.requestId, 'next-tts');
   await stopMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1' });
   assert.equal(requests[2]?.url.endsWith('/speech/tts/stop'), true);
@@ -213,20 +212,6 @@ test('session preset query accepts only the two known ready presets', async (t) 
   }
 });
 
-test('legacy Expert projection remains a scoped read-only query', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  const urls: string[] = [];
-  globalThis.fetch = async (input) => {
-    urls.push(String(input));
-    return new Response(JSON.stringify({ sessionId: 'ses-1', workspaceId: 'ws-1', status: 'ready', current: mobileExpert }), { status: 200 });
-  };
-  const projection = await getSessionExpert('https://connect.example.com', 'token', 'ses-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
-  assert.deepEqual(projection.current, mobileExpert);
-  assert.match(urls[0] ?? '', /\/v1\/mobile\/sessions\/ses-1\/expert\?deviceId=dev-1&workspaceId=ws-1$/);
-  assert.equal(urls.length, 1);
-});
-
 test('mobile transcript preserves delivered attachments and delivery-only messages', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -284,6 +269,50 @@ test('mobile transcript preserves delivered attachments and delivery-only messag
     state: 'ready',
     sha256: '9f2c0123456789abcdef',
   }]);
+});
+
+test('mobile session sync preserves high-water and history cursors independently', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requested = '';
+  globalThis.fetch = async (input) => {
+    requested = String(input);
+    return new Response(JSON.stringify({
+      sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+      mode: 'delta', messages: [], throughSeq: 42, hasMore: false,
+      projectionVersion: 1, active: false, historyCursor: 'before-30', historyHasMore: true,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const result = await getMobileSessionSync('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1', afterSeq: 41, limit: 100,
+  });
+  const url = new URL(requested);
+  assert.equal(url.pathname, '/v1/mobile/sessions/sess-1/sync');
+  assert.equal(url.searchParams.get('afterSeq'), '41');
+  assert.equal(url.searchParams.get('limit'), '100');
+  assert.equal(result.throughSeq, 42);
+  assert.equal(result.historyCursor, 'before-30');
+  assert.equal(result.historyHasMore, true);
+});
+
+test('mobile session sync rejects invalid cursor and pagination metadata', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const invalid of [
+    { throughSeq: -1 },
+    { projectionVersion: 0 },
+    { hasMore: 'false' },
+    { historyCursor: '' },
+  ]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+      mode: 'delta', messages: [], throughSeq: 42, hasMore: false,
+      projectionVersion: 1, active: false, ...invalid,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    await assert.rejects(getMobileSessionSync('https://connect.example.com', 'mobile-token', 'sess-1', {
+      deviceId: 'dev-1', workspaceId: 'ws-1',
+    }));
+  }
 });
 
 test('mobile transcript keeps folded tool steps and their turn metadata', async (t) => {
@@ -597,6 +626,43 @@ test('user access policies become a read-only active permission view', async (t)
     ],
     scopes: ['read', 'prompt'],
     status: 'active',
+  });
+});
+
+test('owned desktop inventory uses Mobile Bearer and preserves visibility counts', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  let authorization = '';
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    return new Response(JSON.stringify({
+      devices: [{
+        deviceId: 'dev-owned',
+        deviceName: 'My workstation',
+        connectorVersion: '1.2.0',
+        status: 'active',
+        online: true,
+        lastSeenAt: '2026-12-19T12:00:00.000Z',
+        visibleWorkspaceCount: 0,
+        totalWorkspaceCount: 4,
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const result = await getMobileOwnedDevices('https://connect.example.com/', 'mobile-token');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/devices');
+  assert.equal(authorization, 'Bearer mobile-token');
+  assert.deepEqual(result.devices[0], {
+    deviceId: 'dev-owned',
+    deviceName: 'My workstation',
+    connectorVersion: '1.2.0',
+    status: 'active',
+    online: true,
+    lastSeenAt: '2026-12-19T12:00:00.000Z',
+    visibleWorkspaceCount: 0,
+    totalWorkspaceCount: 4,
   });
 });
 

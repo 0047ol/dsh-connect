@@ -23,6 +23,7 @@ import type {
   MobileModelSelection,
   MobileModelSelectInput,
   MobileModelSelectResult,
+  MobileOwnedDeviceList,
   MobilePlatform,
   MobileSession,
   MobileSessionCreateResult,
@@ -30,6 +31,7 @@ import type {
   MobileSessionModelCatalog,
   MobileSessionPreset,
   MobileSessionResponse,
+  MobileSessionSyncResult,
   MobileTranscript,
   MobileSpeechAsrStart,
   MobileSpeechCatalog,
@@ -41,12 +43,10 @@ import type {
   MobileUser,
   MobileWorkspaceList,
   MobileWorkspaceSummary,
-  SessionExpert,
 } from '@shared/types/mobile';
 import { fromByteArray } from 'base64-js';
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
-import { readSessionExpert } from '@shared/lib/expert-wire';
 import { readMobileExpertDisplay } from '@shared/lib/expert-message';
 import { readGeneratedExpertList, readMobileExpertRejection } from '@shared/lib/generated-expert';
 import {
@@ -304,6 +304,17 @@ export async function getMobileAccessOverview(
   return parseAccessOverview(payload);
 }
 
+export async function getMobileOwnedDevices(
+  serverUrl: string,
+  accessToken: string,
+): Promise<MobileOwnedDeviceList> {
+  const payload = await requestJSON(serverUrl, '/v1/mobile/devices', {
+    method: 'GET',
+    accessToken,
+  });
+  return parseOwnedDevices(payload);
+}
+
 export async function getMobileInteractions(
   serverUrl: string,
   accessToken: string,
@@ -396,6 +407,23 @@ export async function getMobileTranscript(
   return parseTranscript(payload);
 }
 
+export async function getMobileSessionSync(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  input: { deviceId: string; workspaceId: string; afterSeq?: number; limit?: number },
+): Promise<MobileSessionSyncResult> {
+  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
+  if (input.afterSeq !== undefined) query.set('afterSeq', String(input.afterSeq));
+  if (input.limit !== undefined) query.set('limit', String(input.limit));
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/sync?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  return parseSessionSync(payload);
+}
+
 export async function getSessionPreset(
   serverUrl: string,
   accessToken: string,
@@ -412,23 +440,6 @@ export async function getSessionPreset(
     { method: 'GET', accessToken },
   );
   return parseSessionPreset(payload, sessionId, input.workspaceId);
-}
-
-export async function getSessionExpert(
-  serverUrl: string,
-  accessToken: string,
-  sessionId: string,
-  input: { deviceId: string; workspaceId: string },
-): Promise<SessionExpert> {
-  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
-  const payload = await requestJSON(
-    serverUrl,
-    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/expert?${query.toString()}`,
-    { method: 'GET', accessToken },
-  );
-  const result = readSessionExpert(payload, { sessionId, workspaceId: input.workspaceId });
-  if (!result) throw invalidResponse();
-  return result;
 }
 
 export async function getMobileGeneratedExperts(
@@ -762,8 +773,8 @@ export async function startMobileSpeechPlayback(serverUrl: string, accessToken: 
 }
 
 export async function nextMobileSpeechPlayback(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { playbackId: string; requestId: string }, signal?: AbortSignal): Promise<MobileSpeechPlaybackNext> {
-  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/next', { method: 'POST', accessToken, body: { ...scope, maxFrames: 1 }, timeoutMs: 125_000, signal });
-  if (!isRecord(result) || !Array.isArray(result.frames) || result.frames.length > 1) throw invalidResponse();
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/next', { method: 'POST', accessToken, body: { ...scope, maxFrames: 2 }, timeoutMs: 125_000, signal });
+  if (!isRecord(result) || !Array.isArray(result.frames) || result.frames.length > 2) throw invalidResponse();
   return {
     frames: result.frames.map((frame) => requiredString(frame)),
     done: result.done === true,
@@ -990,6 +1001,30 @@ function parseUser(value: unknown): MobileUser {
 function parseAccessOverview(value: unknown): MobileAccessOverview {
   if (!isRecord(value) || !Array.isArray(value.desktops)) throw invalidResponse();
   return { desktops: value.desktops.map(parseDesktopAccess) };
+}
+
+function parseOwnedDevices(value: unknown): MobileOwnedDeviceList {
+  if (!isRecord(value) || !Array.isArray(value.devices)) throw invalidResponse();
+  return {
+    devices: value.devices.map((entry) => {
+      if (!isRecord(entry)
+        || !Number.isInteger(entry.visibleWorkspaceCount)
+        || !Number.isInteger(entry.totalWorkspaceCount)
+        || requiredNonnegativeNumber(entry.visibleWorkspaceCount) > requiredNonnegativeNumber(entry.totalWorkspaceCount)) {
+        throw invalidResponse();
+      }
+      return {
+        deviceId: requiredString(entry.deviceId),
+        deviceName: requiredString(entry.deviceName),
+        connectorVersion: requiredString(entry.connectorVersion),
+        status: requiredString(entry.status),
+        online: entry.online === true,
+        ...(typeof entry.lastSeenAt === 'string' ? { lastSeenAt: requiredDate(entry.lastSeenAt) } : {}),
+        visibleWorkspaceCount: requiredNonnegativeNumber(entry.visibleWorkspaceCount),
+        totalWorkspaceCount: requiredNonnegativeNumber(entry.totalWorkspaceCount),
+      };
+    }),
+  };
 }
 
 function parseDesktopAccess(value: unknown): MobileDesktopAccess {
@@ -1254,6 +1289,36 @@ function parseTranscript(value: unknown): MobileTranscript {
   };
 }
 
+function parseSessionSync(value: unknown): MobileSessionSyncResult {
+  if (!isRecord(value) || !Array.isArray(value.messages)) throw invalidResponse();
+  if (value.mode !== 'snapshot' && value.mode !== 'delta') throw invalidResponse();
+  if (typeof value.hasMore !== 'boolean' || typeof value.active !== 'boolean') throw invalidResponse();
+  if (!isNonNegativeSafeInteger(value.throughSeq)) throw invalidResponse();
+  if (!isNonNegativeSafeInteger(value.projectionVersion) || value.projectionVersion < 1) throw invalidResponse();
+  if (value.turnEndSeq !== undefined && !isNonNegativeSafeInteger(value.turnEndSeq)) throw invalidResponse();
+  if (value.historyCursor !== undefined && (typeof value.historyCursor !== 'string' || value.historyCursor.length === 0 || value.historyCursor.length > 4096)) {
+    throw invalidResponse();
+  }
+  if (value.historyHasMore !== undefined && typeof value.historyHasMore !== 'boolean') throw invalidResponse();
+  const expertRejected = readMobileExpertRejection(value.expertRejected);
+  return {
+    sessionId: requiredString(value.sessionId),
+    deviceId: requiredString(value.deviceId),
+    workspaceId: requiredString(value.workspaceId),
+    mode: value.mode,
+    messages: value.messages.map(parseMessage),
+    throughSeq: value.throughSeq,
+    hasMore: value.hasMore,
+    projectionVersion: value.projectionVersion,
+    active: value.active,
+    ...(typeof value.turnEndSeq === 'number' && value.turnEndSeq > 0 ? { turnEndSeq: value.turnEndSeq } : {}),
+    ...(value.truncated === true ? { truncated: true } : {}),
+    ...(expertRejected ? { expertRejected } : {}),
+    ...(typeof value.historyCursor === 'string' ? { historyCursor: value.historyCursor } : {}),
+    ...(typeof value.historyHasMore === 'boolean' ? { historyHasMore: value.historyHasMore } : {}),
+  };
+}
+
 function parseMessage(value: unknown): MobileMessage {
   if (!isRecord(value)) throw invalidResponse();
   const role = requiredString(value.role);
@@ -1276,6 +1341,10 @@ function parseMessage(value: unknown): MobileMessage {
     ...(value.delivery === true ? { delivery: true } : {}),
     occurredAt: requiredDate(value.occurredAt),
   };
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function parseAttachments(value: unknown): MobileAttachment[] {

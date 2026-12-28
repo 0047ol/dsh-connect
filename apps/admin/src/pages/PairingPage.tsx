@@ -32,9 +32,11 @@ interface DesktopPairingWizardProps {
   open: boolean;
   onClose: () => void;
   onPaired: () => void;
+  api?: Pick<typeof adminApi, 'createPairingCode' | 'pairingCodes'>;
+  personal?: boolean;
 }
 
-export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairingWizardProps) {
+export function DesktopPairingWizard({ open, onClose, onPaired, api = adminApi, personal = false }: DesktopPairingWizardProps) {
   const { message } = AntApp.useApp();
   const [created, setCreated] = useState<PairingCode | null>(null);
   const [current, setCurrent] = useState<PairingCodeState | null>(null);
@@ -70,7 +72,7 @@ export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairing
     setIssuing(true);
     setError(null);
     try {
-      const issued = await adminApi.createPairingCode();
+      const issued = await api.createPairingCode();
       if (!openRef.current || serial !== issueSerial.current) return;
       notified.current = null;
       setCurrent(null);
@@ -92,7 +94,7 @@ export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairing
       if (inFlight) return;
       inFlight = true;
       try {
-        const codes = await adminApi.pairingCodes();
+        const codes = await api.pairingCodes();
         if (disposed) return;
         const next = codes.find((candidate) => candidate.pairingId === created.pairingId);
         if (!next) {
@@ -122,7 +124,7 @@ export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairing
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [created, onPaired, open]);
+  }, [api, created, onPaired, open]);
 
   const copy = async (value: string) => {
     try {
@@ -217,7 +219,9 @@ export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairing
           type="success"
           showIcon
           title="桌面已授权并上线"
-          description={`设备 ${current?.deviceId ?? ''} 已完成接入。接入不等于手机获得权限；手机仍需单独申请并由桌面确认。`}
+          description={personal
+            ? `设备 ${current?.deviceId ?? ''} 已归属当前账号。手机登录同一账号后，即可按桌面开放的空间和动作使用。`
+            : `设备 ${current?.deviceId ?? ''} 已完成接入。接入不等于其他用户获得权限；请在访问策略中为需要的账号授权。`}
         />
       ) : null}
       {created && !terminal ? (
@@ -229,7 +233,13 @@ export function DesktopPairingWizard({ open, onClose, onPaired }: DesktopPairing
   );
 }
 
-export function PairingHistoryPanel({ refreshKey }: { refreshKey: number }) {
+export function PairingHistoryPanel({
+  refreshKey,
+  api = adminApi,
+}: {
+  refreshKey: number;
+  api?: Pick<typeof adminApi, 'pairingCodes'>;
+}) {
   const [codes, setCodes] = useState<PairingCodeState[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -238,13 +248,13 @@ export function PairingHistoryPanel({ refreshKey }: { refreshKey: number }) {
     setLoading(true);
     setError(null);
     try {
-      setCodes(await adminApi.pairingCodes());
+      setCodes(await api.pairingCodes());
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : '加载配对码失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     void load();

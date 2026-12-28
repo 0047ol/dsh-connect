@@ -1,0 +1,32 @@
+//! Inbound and outbound transport adapters.
+
+pub mod access_policy;
+pub mod admin;
+pub mod admin_access;
+pub mod admin_interactions;
+pub mod admin_operations;
+pub mod admin_preview_worker_metrics;
+pub mod admin_sessions;
+pub mod admin_settings;
+pub mod admin_system_metrics;
+pub mod admin_users;
+mod attachment_http;
+pub mod attachment_preview;
+mod attachment_upload;
+pub mod attachments;
+pub mod bootstrap;
+mod bootstrap_auth;
+pub mod bootstrap_sessions;
+pub mod connector;
+pub mod event_hub;
+pub mod events;
+pub mod http;
+pub mod interactions;
+pub mod invitation;
+pub mod mobile;
+pub mod mobile_feedback;
+pub mod mobile_session_controls;
+pub mod personal;
+pub mod sessions;
+pub mod source_ip;
+pub mod speech;

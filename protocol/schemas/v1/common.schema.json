@@ -73,6 +73,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "mobileVisible": {
+          "type": "boolean",
+          "description": "Optional per-account mobile display preference in self-service desktop DTOs; absence means the default true and never grants access."
         }
       },
       "additionalProperties": false
@@ -117,12 +121,18 @@
           "type": "string",
           "minLength": 1
         },
+        "ownerUserId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional owning account; legacy admin/bootstrap-paired devices omit this field."
+        },
         "status": {
           "type": "string",
           "enum": [
             "waiting_desktop_authorization",
             "online",
-            "offline"
+            "offline",
+            "revoked"
           ]
         },
         "workspaces": {
